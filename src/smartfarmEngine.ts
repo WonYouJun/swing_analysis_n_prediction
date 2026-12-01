@@ -1,0 +1,1186 @@
+export interface SmartFarmRow {
+  zone_id: string;
+  week_no: number;
+  dli_daily: number;
+  t_mean: number;
+  t_day: number;
+  t_night: number;
+  vpd_mean: number;
+  vpd_max: number;
+  rtr: number;
+  rh_mean: number;
+  dew_point: number;
+  cum_p_n_8w: number;
+  fruit_load: number;
+  t_leaf: number;
+  cwsi: number;
+  stem_diameter: number;
+  stem_shrinkage: number;
+  vwc: number;
+  drainage_rate: number;
+  fli: number;
+  tr_ratio: number;
+  gdd_8w: number;
+  lagged_dli_7w: number;
+  lagged_temp_7w: number;
+  w_avg: number;
+  y_actual: number;
+  y_target: number;
+  yield_swing_delta: number;
+  ma_3week: number | null;
+  swing_index: number | null;
+  grade_distribution: number;
+  brix_variance: number;
+  x1_cum_dli_8w: number;
+}
+
+export const FACTOR_LABELS: Record<string, string> = {
+  zone_id: '구역 ID',
+  week_no: '주차',
+  dli_daily: '일일 누적 광량',
+  t_mean: '24시간 평균온도',
+  t_day: '주간 온도',
+  t_night: '야간 온도',
+  vpd_mean: '평균 증기압차',
+  vpd_max: '최고 증기압차',
+  rtr: '광-온 비',
+  rh_mean: '평균 상대습도',
+  dew_point: '이슬점 온도',
+  fruit_load: '과일 부하량',
+  t_leaf: '작물 엽온',
+  cwsi: '수분 스트레스 지수',
+  stem_diameter: '줄기 직경',
+  stem_shrinkage: '줄기 수축량',
+  vwc: '슬래브 수분함량',
+  drainage_rate: '배액율',
+  x1_cum_dli_8w: '누적 광량 8주',
+  gdd_8w: '적산 온도 8주',
+  fli: '과일 부하 및 체력 지수',
+  cum_p_n_8w: '순광합성량 8주 적산',
+  lagged_dli_7w: '7주 시차 광량',
+  lagged_temp_7w: '7주 시차 온도',
+  tr_ratio: 'T/R율 균형 지수',
+  w_avg: '평균 단과중',
+  y_actual: '실제 주간 수확량',
+  y_target: '목표 주간 수확량',
+  yield_swing_delta: '수확량 편차',
+  ma_3week: '3주 이동평균 수확량',
+  swing_index: '수확량 스윙 지수',
+  grade_distribution: '상품과 분포율',
+  brix_variance: '당도 편차',
+};
+
+export const NUMERIC_CHART_KEYS: string[] = [
+  'swing_index',
+  'y_actual',
+  'y_target',
+  'yield_swing_delta',
+  'ma_3week',
+  'dli_daily',
+  't_mean',
+  't_day',
+  't_night',
+  'vpd_mean',
+  'vpd_max',
+  'rtr',
+  'rh_mean',
+  'dew_point',
+  'cum_p_n_8w',
+  'fruit_load',
+  't_leaf',
+  'cwsi',
+  'stem_diameter',
+  'stem_shrinkage',
+  'vwc',
+  'drainage_rate',
+  'fli',
+  'tr_ratio',
+  'gdd_8w',
+  'x1_cum_dli_8w',
+  'lagged_dli_7w',
+  'lagged_temp_7w',
+  'w_avg',
+  'grade_distribution',
+  'brix_variance',
+];
+
+function clip(val: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, val));
+}
+
+/**
+ * Exact 4.8.1절 파생 변수 자동 연산 로직 (input_app.py 동일 공식)
+ */
+export function calculateDerivedVariables(rows: Partial<SmartFarmRow>[]): SmartFarmRow[] {
+  const grouped = new Map<string, SmartFarmRow[]>();
+
+  const normalized: SmartFarmRow[] = rows.map((r) => {
+    const dli = Number(r.dli_daily ?? 25);
+    const tMean = Number(r.t_mean ?? 20);
+    const rhMean = Number(r.rh_mean ?? 75);
+    return {
+      zone_id: String(r.zone_id ?? 'Zone_A'),
+      week_no: Number(r.week_no ?? 1),
+      dli_daily: dli,
+      t_mean: tMean,
+      t_day: Number(r.t_day ?? tMean + 3),
+      t_night: Number(r.t_night ?? tMean - 3),
+      vpd_mean: Number(r.vpd_mean ?? 1.3),
+      vpd_max: Number(r.vpd_max ?? 1.8),
+      rtr: r.rtr !== undefined ? Number(r.rtr) : (dli * 10) / Math.max(tMean, 1),
+      rh_mean: rhMean,
+      dew_point: r.dew_point !== undefined ? Number(r.dew_point) : tMean - (100 - rhMean) / 5,
+      cum_p_n_8w: 0,
+      fruit_load: Number(r.fruit_load ?? 70),
+      t_leaf: Number(r.t_leaf ?? tMean - 1),
+      cwsi: Number(r.cwsi ?? 0.2),
+      stem_diameter: Number(r.stem_diameter ?? 11.0),
+      stem_shrinkage: Number(r.stem_shrinkage ?? 0.4),
+      vwc: Number(r.vwc ?? 60),
+      drainage_rate: Number(r.drainage_rate ?? 30),
+      fli: 0,
+      tr_ratio: 0,
+      gdd_8w: 0,
+      lagged_dli_7w: 0,
+      lagged_temp_7w: 0,
+      w_avg: 0,
+      y_actual: Number(r.y_actual ?? 3.5),
+      y_target: Number(r.y_target ?? 3.0),
+      yield_swing_delta: 0,
+      ma_3week: null,
+      swing_index: null,
+      grade_distribution: 0,
+      brix_variance: 0,
+      x1_cum_dli_8w: 0,
+    };
+  });
+
+  normalized.sort((a, b) => {
+    if (a.zone_id !== b.zone_id) return a.zone_id.localeCompare(b.zone_id);
+    return a.week_no - b.week_no;
+  });
+
+  for (const row of normalized) {
+    const list = grouped.get(row.zone_id) ?? [];
+    list.push(row);
+    grouped.set(row.zone_id, list);
+  }
+
+  const firstDli = normalized[0]?.dli_daily ?? 22.5;
+  const firstTemp = normalized[0]?.t_mean ?? 19.2;
+
+  const result: SmartFarmRow[] = [];
+
+  for (const [, zoneRows] of grouped.entries()) {
+    zoneRows.sort((a, b) => a.week_no - b.week_no);
+
+    for (let i = 0; i < zoneRows.length; i++) {
+      const row = zoneRows[i];
+      const start8 = Math.max(0, i - 7);
+
+      let sumDli8 = 0;
+      let sumTemp8 = 0;
+      let sumPn8 = 0;
+
+      for (let j = start8; j <= i; j++) {
+        sumDli8 += zoneRows[j].dli_daily;
+        sumTemp8 += zoneRows[j].t_mean;
+        sumPn8 += zoneRows[j].dli_daily * 0.85 - zoneRows[j].vpd_mean * 1.2;
+      }
+
+      row.x1_cum_dli_8w = Number(sumDli8.toFixed(2));
+      row.gdd_8w = Number(sumTemp8.toFixed(2));
+      row.cum_p_n_8w = Number(clip(sumPn8 * 10 + 500, 300, 1200).toFixed(2));
+
+      row.lagged_dli_7w = i >= 7 ? zoneRows[i - 7].dli_daily : firstDli;
+      row.lagged_temp_7w = i >= 7 ? zoneRows[i - 7].t_mean : firstTemp;
+
+      row.fli = Number(((row.fruit_load / (row.dli_daily + 1)) * 10).toFixed(2));
+      row.tr_ratio = Number((3.5 - 0.02 * row.fruit_load + 0.001 * row.cum_p_n_8w).toFixed(3));
+      row.w_avg = Number((clip(row.cum_p_n_8w / (row.fruit_load === 0 ? 1 : row.fruit_load), 110, 180) * 12).toFixed(1));
+      row.yield_swing_delta = Number((row.y_actual - row.y_target).toFixed(3));
+
+      if (i >= 1) {
+        const prevStart = Math.max(0, i - 3);
+        let prevSum = 0;
+        let prevCount = 0;
+        for (let j = prevStart; j < i; j++) {
+          prevSum += zoneRows[j].y_actual;
+          prevCount++;
+        }
+        const ma3 = prevSum / prevCount;
+        row.ma_3week = Number(ma3.toFixed(3));
+        const denom = ma3 === 0 ? 1 : ma3;
+        const swing = ((row.y_actual - ma3) / denom) * 100;
+        row.swing_index = Number(swing.toFixed(4));
+        row.grade_distribution = Number(clip(92 - 0.3 * Math.abs(swing), 70, 98).toFixed(2));
+        row.brix_variance = Number((0.2 + 0.005 * Math.abs(swing)).toFixed(4));
+      } else {
+        row.ma_3week = null;
+        row.swing_index = null;
+        row.grade_distribution = 92;
+        row.brix_variance = 0.2;
+      }
+
+      result.push(row);
+    }
+  }
+
+  return result;
+}
+
+/**
+ * 9S-9P 관리기준표 표준 기준선 생성 (52주 x Zone)
+ */
+export function getBenchmarkValue(_zoneId: string, weekNo: number, metricKey: string): number | null {
+  const phase = ((weekNo - 1) / 51) * Math.PI * 2;
+  const seasonal = Math.sin(phase - 0.4); // peak around week 14-16, trough around week 40
+
+  switch (metricKey) {
+    case 'swing_index':
+    case 'yield_swing_delta':
+      return 0;
+    case 'dli_daily':
+      return Number((21.0 + 6.0 * ((seasonal + 1) / 2)).toFixed(2));
+    case 't_mean':
+      return Number((18.4 + 3.2 * ((seasonal + 1) / 2)).toFixed(2));
+    case 't_day':
+      return Number((21.2 + 3.4 * ((seasonal + 1) / 2)).toFixed(2));
+    case 't_night':
+      return Number((15.6 + 3.0 * ((seasonal + 1) / 2)).toFixed(2));
+    case 'vpd_mean':
+      return Number((1.1 + 0.4 * ((seasonal + 1) / 2)).toFixed(2));
+    case 'vpd_max':
+      return Number((1.5 + 0.6 * ((seasonal + 1) / 2)).toFixed(2));
+    case 'rtr':
+      return Number((11.2 + 1.3 * ((seasonal + 1) / 2)).toFixed(2));
+    case 'rh_mean':
+      return Number((76.0 - 6.0 * ((seasonal + 1) / 2)).toFixed(1));
+    case 'dew_point':
+      return Number((13.6 + 2.0 * ((seasonal + 1) / 2)).toFixed(2));
+    case 'cum_p_n_8w':
+      return Number((635 + 140 * ((seasonal + 1) / 2)).toFixed(1));
+    case 'fruit_load':
+      return Number((66 + 16 * ((seasonal + 1) / 2)).toFixed(1));
+    case 't_leaf':
+      return Number((17.8 + 2.6 * ((seasonal + 1) / 2)).toFixed(2));
+    case 'cwsi':
+      return Number((0.17 + 0.06 * ((seasonal + 1) / 2)).toFixed(2));
+    case 'stem_diameter':
+      return Number((10.6 + 1.3 * ((seasonal + 1) / 2)).toFixed(2));
+    case 'stem_shrinkage':
+      return Number((0.32 + 0.11 * ((seasonal + 1) / 2)).toFixed(2));
+    case 'vwc':
+      return Number((63.5 - 5.5 * ((seasonal + 1) / 2)).toFixed(1));
+    case 'drainage_rate':
+      return Number((33.0 - 4.0 * ((seasonal + 1) / 2)).toFixed(1));
+    case 'fli':
+      return Number((3.0 + 0.6 * ((seasonal + 1) / 2)).toFixed(2));
+    case 'tr_ratio':
+      return Number((2.9 - 0.4 * ((seasonal + 1) / 2)).toFixed(2));
+    case 'gdd_8w':
+      return Number((149 + 31 * ((seasonal + 1) / 2)).toFixed(1));
+    case 'lagged_dli_7w':
+      return Number((21.0 + 5.8 * ((Math.sin(((Math.max(1, weekNo - 7) - 1) / 51) * Math.PI * 2 - 0.4) + 1) / 2)).toFixed(2));
+    case 'lagged_temp_7w':
+      return Number((18.4 + 3.0 * ((Math.sin(((Math.max(1, weekNo - 7) - 1) / 51) * Math.PI * 2 - 0.4) + 1) / 2)).toFixed(2));
+    case 'w_avg':
+      return Number((141 + 7 * ((seasonal + 1) / 2)).toFixed(1));
+    case 'y_actual':
+    case 'y_target':
+    case 'ma_3week':
+      return Number((3.0 + 1.0 * ((seasonal + 1) / 2)).toFixed(2));
+    case 'grade_distribution':
+      return Number((90.5 + 1.7 * ((seasonal + 1) / 2)).toFixed(1));
+    case 'brix_variance':
+      return Number((0.23 - 0.03 * ((seasonal + 1) / 2)).toFixed(2));
+    default:
+      return null;
+  }
+}
+
+/**
+ * 초기 미리보기용 52주 x 2구역(Zone_A, Zone_B) 리얼한 시계열 데이터 생성
+ */
+export function buildInitialSeedData(): SmartFarmRow[] {
+  const rawRows: Partial<SmartFarmRow>[] = [];
+  const zones = ['Zone_A', 'Zone_B'];
+
+  // Deterministically generate realistic 52-week smartfarm patterns matching screenshots
+  const swingWaves = [
+    0.0, -0.12, 0.08, 0.06, 0.05, 0.03, -0.01, -0.05, -0.14, 0.16,
+    0.02, 0.02, 0.25, 0.28, -0.13, 0.21, 0.11, 0.10, 0.26, 0.06,
+    0.08, 0.10, 0.10, -0.03, -0.02, 0.01, -0.35, -0.01, -0.07, 0.31,
+    -0.10, -0.19, 0.16, -0.15, 0.10, -0.03, 0.20, -0.30, 0.22, 0.17,
+    0.19, 0.05, -0.04, -0.17, -0.06, 0.09, -0.10, -0.25, -0.22, -0.36,
+    -0.21, 0.04,
+  ];
+
+  for (const z of zones) {
+    const zShift = z === 'Zone_B' ? 0.55 : 0;
+    for (let w = 1; w <= 52; w++) {
+      const phase = ((w - 1) / 51) * Math.PI * 2;
+      const season = (Math.sin(phase - 0.4) + 1) / 2;
+      const noise = Math.sin(w * 1.7 + (z === 'Zone_B' ? 2.1 : 0.3));
+
+      const dli_daily = Number((20.5 + 6.5 * season + noise * 1.8 + zShift).toFixed(2));
+      const t_mean = Number((18.2 + 3.4 * season + noise * 0.6 + zShift * 0.4).toFixed(2));
+      const t_day = Number((t_mean + 2.9 + noise * 0.3).toFixed(2));
+      const t_night = Number((t_mean - 2.9 - noise * 0.2).toFixed(2));
+      const vpd_mean = Number((1.05 + 0.45 * season + Math.abs(noise) * 0.15).toFixed(2));
+      const vpd_max = Number((vpd_mean + 0.48).toFixed(2));
+      const rh_mean = Number((77 - 6.5 * season - noise * 1.8).toFixed(1));
+      const fruit_load = Number((63 + 18 * season + noise * 3.5).toFixed(1));
+      const y_target = Number((2.9 + 1.05 * season).toFixed(2));
+
+      const swingMod = z === 'Zone_A' ? swingWaves[w - 1] : swingWaves[(w + 5) % 52] * 0.72;
+      const y_actual = Number(Math.max(1.5, y_target * (1 + swingMod * 0.68)).toFixed(2));
+
+      rawRows.push({
+        zone_id: z,
+        week_no: w,
+        dli_daily,
+        t_mean,
+        t_day,
+        t_night,
+        vpd_mean,
+        vpd_max,
+        rh_mean,
+        fruit_load,
+        t_leaf: Number((t_mean - 0.8 + noise * 0.2).toFixed(2)),
+        cwsi: Number((0.18 + 0.07 * season + Math.abs(noise) * 0.03).toFixed(2)),
+        stem_diameter: Number((10.5 + 1.4 * season + noise * 0.2).toFixed(2)),
+        stem_shrinkage: Number((0.33 + 0.1 * season + Math.abs(noise) * 0.04).toFixed(2)),
+        vwc: Number((63 - 5.2 * season - noise * 1.1).toFixed(1)),
+        drainage_rate: Number((33 - 4.2 * season + noise * 1.4).toFixed(1)),
+        y_actual,
+        y_target,
+      });
+    }
+  }
+
+  return calculateDerivedVariables(rawRows);
+}
+
+function logGamma(z: number): number {
+  const c = [
+    76.18009172947146, -86.50532032941677, 24.01409824083091,
+    -1.231739572450155, 0.1208650973866179e-2, -0.5395239384953e-5,
+  ];
+  let x = z;
+  let y = z;
+  let tmp = x + 5.5;
+  tmp -= (x + 0.5) * Math.log(tmp);
+  let ser = 1.000000000190015;
+  for (let j = 0; j < 6; j++) {
+    y += 1;
+    ser += c[j] / y;
+  }
+  return -tmp + Math.log((2.5066282746310005 * ser) / x);
+}
+
+function betaCf(a: number, b: number, x: number): number {
+  const MAXIT = 200;
+  const EPS = 3e-12;
+  const FPMIN = 1e-300;
+  const qab = a + b;
+  const qap = a + 1;
+  const qam = a - 1;
+  let c = 1;
+  let d = 1 - (qab * x) / qap;
+  if (Math.abs(d) < FPMIN) d = FPMIN;
+  d = 1 / d;
+  let h = d;
+  for (let m = 1; m <= MAXIT; m++) {
+    const m2 = 2 * m;
+    let aa = (m * (b - m) * x) / ((qam + m2) * (a + m2));
+    d = 1 + aa * d;
+    if (Math.abs(d) < FPMIN) d = FPMIN;
+    c = 1 + aa / c;
+    if (Math.abs(c) < FPMIN) c = FPMIN;
+    d = 1 / d;
+    h *= d * c;
+    aa = (-(a + m) * (qab + m) * x) / ((a + m2) * (qap + m2));
+    d = 1 + aa * d;
+    if (Math.abs(d) < FPMIN) d = FPMIN;
+    c = 1 + aa / c;
+    if (Math.abs(c) < FPMIN) c = FPMIN;
+    d = 1 / d;
+    const delta = d * c;
+    h *= delta;
+    if (Math.abs(delta - 1) < EPS) break;
+  }
+  return h;
+}
+
+function betaInc(a: number, b: number, x: number): number {
+  if (x <= 0) return 0;
+  if (x >= 1) return 1;
+  const bt = Math.exp(
+    logGamma(a + b) - logGamma(a) - logGamma(b) + a * Math.log(x) + b * Math.log(1 - x)
+  );
+  if (x < (a + 1) / (a + b + 2)) {
+    return (bt * betaCf(a, b, x)) / a;
+  }
+  return 1 - (bt * betaCf(b, a, 1 - x)) / b;
+}
+
+/**
+ * 피어슨 상관계수(Pearson r) 및 양측 검정 p-value 계산
+ */
+export function pearsonCorrelationWithPValue(
+  xs: Array<number | null | undefined>,
+  ys: Array<number | null | undefined>
+): { r: number; pValue: number; n: number } {
+  const pairs: [number, number][] = [];
+  const len = Math.min(xs.length, ys.length);
+  for (let i = 0; i < len; i++) {
+    const x = xs[i];
+    const y = ys[i];
+    if (typeof x === 'number' && typeof y === 'number' && Number.isFinite(x) && Number.isFinite(y)) {
+      pairs.push([x, y]);
+    }
+  }
+  const n = pairs.length;
+  if (n < 3) return { r: 0, pValue: 1, n };
+
+  let sumX = 0;
+  let sumY = 0;
+  for (const [x, y] of pairs) {
+    sumX += x;
+    sumY += y;
+  }
+  const meanX = sumX / n;
+  const meanY = sumY / n;
+
+  let num = 0;
+  let denX = 0;
+  let denY = 0;
+  for (const [x, y] of pairs) {
+    const dx = x - meanX;
+    const dy = y - meanY;
+    num += dx * dy;
+    denX += dx * dx;
+    denY += dy * dy;
+  }
+
+  const denom = Math.sqrt(denX * denY);
+  if (denom === 0) return { r: 0, pValue: 1, n };
+  const r = Math.max(-1, Math.min(1, num / denom));
+  if (Math.abs(r) >= 1 - 1e-15) return { r, pValue: 0, n };
+
+  const df = n - 2;
+  const tSq = (r * r * df) / (1 - r * r);
+  const pValue = betaInc(df / 2, 0.5, df / (df + tSq));
+  return { r, pValue, n };
+}
+
+/**
+ * 피어슨 상관계수(Pearson r) 계산
+ */
+export function pearsonCorrelation(xs: number[], ys: number[]): number {
+  return pearsonCorrelationWithPValue(xs, ys).r;
+}
+
+/**
+ * CSV 텍스트 파서 (UTF-8 BOM 제거 포함)
+ */
+export function parseCsvText(csvText: string): Record<string, string | number>[] {
+  const cleaned = csvText.replace(/^\uFEFF/, '').trim();
+  if (!cleaned) return [];
+  const lines = cleaned.split(/\r?\n/).filter((l) => l.trim().length > 0);
+  if (lines.length < 2) return [];
+
+  const headers = lines[0].split(',').map((h) => h.trim().replace(/^"|"$/g, ''));
+  const rows: Record<string, string | number>[] = [];
+
+  for (let i = 1; i < lines.length; i++) {
+    const cols = lines[i].split(',').map((c) => c.trim().replace(/^"|"$/g, ''));
+    if (cols.length < 2) continue;
+    const obj: Record<string, string | number> = {};
+    headers.forEach((h, idx) => {
+      const raw = cols[idx] ?? '';
+      const num = Number(raw);
+      obj[h] = raw !== '' && !Number.isNaN(num) && h !== 'zone_id' ? num : raw;
+    });
+    rows.push(obj);
+  }
+  return rows;
+}
+
+export type MlModelName =
+  | 'RandomForestRegressor'
+  | 'HistGradientBoostingRegressor'
+  | 'ExtraTreesRegressor';
+
+export interface MlForecastPoint {
+  weekNo: number;
+  ma3WeekRef: number;
+  yPred: number;
+  swingIndexPred: number;
+  swingLevel: '안정' | '주의' | '위험';
+  isAlert: boolean;
+}
+
+export interface MlFeatureImportance {
+  key: string;
+  label: string;
+  importance: number;
+}
+
+export interface SingleModelForecast {
+  modelName: MlModelName;
+  mae: number;
+  rmse: number;
+  valMae: number | null;
+  valRmse: number | null;
+  futurePoints: MlForecastPoint[];
+  shortTermPoints: MlForecastPoint[];
+  seasonFuturePoints: MlForecastPoint[];
+  cumFuture: number;
+  totalSeasonPred: number;
+  achievementRate: number;
+  shortAvgSwing: number;
+  featureImportances: MlFeatureImportance[];
+}
+
+export interface MlEnvObs {
+  t_mean: number;
+  vpd_mean: number;
+  dli_daily: number;
+  fruit_load: number;
+  lagged_dli_7w: number;
+  lagged_temp_7w: number;
+}
+
+export interface MlEnvRef {
+  t_mean: number;
+  vpd_mean: number;
+  dli_daily: number;
+  fruit_load: number;
+}
+
+export interface MlForecastResult {
+  insufficientData: boolean;
+  canHoldoutVal: boolean;
+  valWeeksLabel: string;
+  trainRows: SmartFarmRow[];
+  cumActual: number;
+  seasonTargetSum: number;
+  remainingWeeksCount: number;
+  modelResults: Partial<Record<MlModelName, SingleModelForecast>>;
+  lastObs: MlEnvObs;
+  refBaseline: MlEnvRef;
+}
+
+interface TreeNode {
+  leafValue?: number;
+  featureIdx?: number;
+  threshold?: number;
+  left?: TreeNode;
+  right?: TreeNode;
+}
+
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function meanArr(vals: number[]): number {
+  if (vals.length === 0) return 0;
+  let s = 0;
+  for (const v of vals) s += v;
+  return s / vals.length;
+}
+
+function sseArr(vals: number[]): number {
+  if (vals.length === 0) return 0;
+  const m = meanArr(vals);
+  let sse = 0;
+  for (const v of vals) {
+    const d = v - m;
+    sse += d * d;
+  }
+  return sse;
+}
+
+function buildCartTree(
+  X: number[][],
+  y: number[],
+  indices: number[],
+  depth: number,
+  maxDepth: number,
+  minSamplesLeaf: number,
+  maxFeatures: number,
+  nFeatures: number,
+  rng: () => number,
+  importances: number[],
+  extraRandomSplits: boolean = false
+): TreeNode {
+  const leafVals = indices.map((i) => y[i]);
+  const nodeMean = meanArr(leafVals);
+  if (depth >= maxDepth || indices.length < minSamplesLeaf * 2) {
+    return { leafValue: nodeMean };
+  }
+
+  const parentSse = sseArr(leafVals);
+  if (parentSse <= 1e-12) {
+    return { leafValue: nodeMean };
+  }
+
+  const featPool = Array.from({ length: nFeatures }, (_, idx) => idx);
+  for (let i = featPool.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    const tmp = featPool[i];
+    featPool[i] = featPool[j];
+    featPool[j] = tmp;
+  }
+  const chosenFeatures = featPool.slice(0, maxFeatures);
+
+  let bestGain = 0;
+  let bestFeature = -1;
+  let bestThreshold = 0;
+  let bestLeft: number[] = [];
+  let bestRight: number[] = [];
+
+  for (const fIdx of chosenFeatures) {
+    const uniqueVals = Array.from(new Set(indices.map((i) => X[i][fIdx]))).sort((a, b) => a - b);
+    if (uniqueVals.length < 2) continue;
+
+    if (extraRandomSplits) {
+      const minV = uniqueVals[0];
+      const maxV = uniqueVals[uniqueVals.length - 1];
+      for (let t = 0; t < 3; t++) {
+        const thresh = minV + rng() * (maxV - minV);
+        const leftIdx: number[] = [];
+        const rightIdx: number[] = [];
+        for (const i of indices) {
+          if (X[i][fIdx] <= thresh) leftIdx.push(i);
+          else rightIdx.push(i);
+        }
+        if (leftIdx.length < minSamplesLeaf || rightIdx.length < minSamplesLeaf) continue;
+
+        const leftSse = sseArr(leftIdx.map((i) => y[i]));
+        const rightSse = sseArr(rightIdx.map((i) => y[i]));
+        const gain = parentSse - (leftSse + rightSse);
+        if (gain > bestGain) {
+          bestGain = gain;
+          bestFeature = fIdx;
+          bestThreshold = thresh;
+          bestLeft = leftIdx;
+          bestRight = rightIdx;
+        }
+      }
+    } else {
+      for (let k = 0; k < uniqueVals.length - 1; k++) {
+        const thresh = (uniqueVals[k] + uniqueVals[k + 1]) / 2;
+        const leftIdx: number[] = [];
+        const rightIdx: number[] = [];
+        for (const i of indices) {
+          if (X[i][fIdx] <= thresh) leftIdx.push(i);
+          else rightIdx.push(i);
+        }
+        if (leftIdx.length < minSamplesLeaf || rightIdx.length < minSamplesLeaf) continue;
+
+        const leftSse = sseArr(leftIdx.map((i) => y[i]));
+        const rightSse = sseArr(rightIdx.map((i) => y[i]));
+        const gain = parentSse - (leftSse + rightSse);
+        if (gain > bestGain) {
+          bestGain = gain;
+          bestFeature = fIdx;
+          bestThreshold = thresh;
+          bestLeft = leftIdx;
+          bestRight = rightIdx;
+        }
+      }
+    }
+  }
+
+  if (bestFeature === -1 || bestGain <= 1e-12) {
+    return { leafValue: nodeMean };
+  }
+
+  importances[bestFeature] += bestGain;
+
+  return {
+    featureIdx: bestFeature,
+    threshold: bestThreshold,
+    left: buildCartTree(
+      X,
+      y,
+      bestLeft,
+      depth + 1,
+      maxDepth,
+      minSamplesLeaf,
+      maxFeatures,
+      nFeatures,
+      rng,
+      importances,
+      extraRandomSplits
+    ),
+    right: buildCartTree(
+      X,
+      y,
+      bestRight,
+      depth + 1,
+      maxDepth,
+      minSamplesLeaf,
+      maxFeatures,
+      nFeatures,
+      rng,
+      importances,
+      extraRandomSplits
+    ),
+  };
+}
+
+function predictTree(node: TreeNode, x: number[]): number {
+  if (node.leafValue !== undefined) return node.leafValue;
+  const fIdx = node.featureIdx ?? 0;
+  const thresh = node.threshold ?? 0;
+  if (x[fIdx] <= thresh && node.left) return predictTree(node.left, x);
+  if (node.right) return predictTree(node.right, x);
+  return 0;
+}
+
+function fitPredictRegressor(
+  modelName: MlModelName,
+  X: number[][],
+  y: number[],
+  featureKeys: readonly string[]
+): {
+  predict: (vec: number[]) => number;
+  featureImportances: MlFeatureImportance[];
+} {
+  const nSamples = X.length;
+  const nFeatures = featureKeys.length;
+  const importances = new Array<number>(nFeatures).fill(0);
+
+  if (modelName === 'RandomForestRegressor') {
+    const nTrees = 60;
+    const rng = mulberry32(42);
+    const trees: TreeNode[] = [];
+    for (let t = 0; t < nTrees; t++) {
+      const bootIdx: number[] = [];
+      for (let i = 0; i < nSamples; i++) {
+        bootIdx.push(Math.floor(rng() * nSamples));
+      }
+      trees.push(buildCartTree(X, y, bootIdx, 0, 6, 2, 5, nFeatures, rng, importances, false));
+    }
+    const impSum = importances.reduce((a, b) => a + b, 0);
+    return {
+      predict: (vec: number[]) => {
+        let s = 0;
+        for (const tr of trees) s += predictTree(tr, vec);
+        return Math.max(0.05, s / trees.length);
+      },
+      featureImportances: featureKeys
+        .map((k, idx) => ({
+          key: k,
+          label: FACTOR_LABELS[k] ?? k,
+          importance: impSum > 0 ? importances[idx] / impSum : 1 / nFeatures,
+        }))
+        .sort((a, b) => b.importance - a.importance),
+    };
+  }
+
+  if (modelName === 'ExtraTreesRegressor') {
+    const nTrees = 60;
+    const rng = mulberry32(137);
+    const allIdx = Array.from({ length: nSamples }, (_, i) => i);
+    const trees: TreeNode[] = [];
+    for (let t = 0; t < nTrees; t++) {
+      trees.push(buildCartTree(X, y, allIdx, 0, 6, 2, 5, nFeatures, rng, importances, true));
+    }
+    const impSum = importances.reduce((a, b) => a + b, 0);
+    return {
+      predict: (vec: number[]) => {
+        let s = 0;
+        for (const tr of trees) s += predictTree(tr, vec);
+        return Math.max(0.05, s / trees.length);
+      },
+      featureImportances: featureKeys
+        .map((k, idx) => ({
+          key: k,
+          label: FACTOR_LABELS[k] ?? k,
+          importance: impSum > 0 ? importances[idx] / impSum : 1 / nFeatures,
+        }))
+        .sort((a, b) => b.importance - a.importance),
+    };
+  }
+
+  // HistGradientBoostingRegressor (gradient boosted residual trees with minSamplesLeaf=3)
+  const rng = mulberry32(77);
+  const baseMean = meanArr(y);
+  const learningRate = 0.08;
+  const nIter = 60;
+  const allIdx = Array.from({ length: nSamples }, (_, i) => i);
+  const preds = new Array<number>(nSamples).fill(baseMean);
+  const trees: TreeNode[] = [];
+
+  for (let m = 0; m < nIter; m++) {
+    const residuals = y.map((yi, i) => yi - preds[i]);
+    const tr = buildCartTree(X, residuals, allIdx, 0, 4, 3, nFeatures, nFeatures, rng, importances, false);
+    trees.push(tr);
+    for (let i = 0; i < nSamples; i++) {
+      preds[i] += learningRate * predictTree(tr, X[i]);
+    }
+  }
+
+  const predictHgb = (vec: number[]) => {
+    let s = baseMean;
+    for (const tr of trees) s += learningRate * predictTree(tr, vec);
+    return Math.max(0.05, s);
+  };
+
+  // Permutation-style importance check blended with split gain for HistGB stability
+  const baseMse = meanArr(y.map((yi, i) => (yi - predictHgb(X[i])) ** 2));
+  const permImp = new Array<number>(nFeatures).fill(0);
+  for (let f = 0; f < nFeatures; f++) {
+    const colVals = X.map((row) => row[f]);
+    const permOrder = [...colVals];
+    for (let i = permOrder.length - 1; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1));
+      const tmp = permOrder[i];
+      permOrder[i] = permOrder[j];
+      permOrder[j] = tmp;
+    }
+    let msePerm = 0;
+    for (let i = 0; i < nSamples; i++) {
+      const vec = [...X[i]];
+      vec[f] = permOrder[i];
+      const d = y[i] - predictHgb(vec);
+      msePerm += d * d;
+    }
+    msePerm /= nSamples;
+    permImp[f] = Math.max(0, msePerm - baseMse);
+  }
+  const permSum = permImp.reduce((a, b) => a + b, 0);
+  const gainSum = importances.reduce((a, b) => a + b, 0);
+  const finalImp =
+    permSum > 1e-12
+      ? permImp.map((v) => v / permSum)
+      : gainSum > 0
+      ? importances.map((v) => v / gainSum)
+      : new Array<number>(nFeatures).fill(1 / nFeatures);
+
+  return {
+    predict: predictHgb,
+    featureImportances: featureKeys
+      .map((k, idx) => ({
+        key: k,
+        label: FACTOR_LABELS[k] ?? k,
+        importance: finalImp[idx],
+      }))
+      .sort((a, b) => b.importance - a.importance),
+  };
+}
+
+export function runMultiModelForecast(
+  allRows: SmartFarmRow[],
+  zoneId: string,
+  baseWeek: number,
+  selectedModels: MlModelName[],
+  biasFactor: number = 1.0
+): MlForecastResult {
+  const zoneFull = allRows
+    .filter((r) => r.zone_id === zoneId)
+    .sort((a, b) => a.week_no - b.week_no);
+
+  const trainRows = zoneFull.filter((r) => r.week_no <= baseWeek);
+
+  const fallbackObs: MlEnvObs = {
+    t_mean: 20,
+    vpd_mean: 1.2,
+    dli_daily: 22,
+    fruit_load: 70,
+    lagged_dli_7w: 22,
+    lagged_temp_7w: 20,
+  };
+  const fallbackRef: MlEnvRef = {
+    t_mean: 20,
+    vpd_mean: 1.2,
+    dli_daily: 22,
+    fruit_load: 70,
+  };
+
+  if (trainRows.length < 8 || selectedModels.length === 0) {
+    return {
+      insufficientData: trainRows.length < 8,
+      canHoldoutVal: false,
+      valWeeksLabel: 'N/A',
+      trainRows,
+      cumActual: 0,
+      seasonTargetSum: 0,
+      remainingWeeksCount: Math.max(0, 52 - baseWeek),
+      modelResults: {},
+      lastObs: fallbackObs,
+      refBaseline: fallbackRef,
+    };
+  }
+
+  const featureKeys = [
+    'ma_3week',
+    'dli_daily',
+    't_mean',
+    'vpd_mean',
+    'fruit_load',
+    'cum_p_n_8w',
+    'tr_ratio',
+    'lagged_dli_7w',
+    'lagged_temp_7w',
+  ] as const;
+
+  const X: number[][] = trainRows.map((r) => [
+    r.ma_3week ?? r.y_actual,
+    r.dli_daily,
+    r.t_mean,
+    r.vpd_mean,
+    r.fruit_load,
+    r.cum_p_n_8w,
+    r.tr_ratio,
+    r.lagged_dli_7w,
+    r.lagged_temp_7w,
+  ]);
+  const y: number[] = trainRows.map((r) => r.y_actual);
+
+  const lastRow = trainRows[trainRows.length - 1];
+  const refBaseline: MlEnvRef = {
+    t_mean: getBenchmarkValue(zoneId, baseWeek, 't_mean') ?? meanArr(trainRows.map((r) => r.t_mean)),
+    vpd_mean: getBenchmarkValue(zoneId, baseWeek, 'vpd_mean') ?? meanArr(trainRows.map((r) => r.vpd_mean)),
+    dli_daily: getBenchmarkValue(zoneId, baseWeek, 'dli_daily') ?? meanArr(trainRows.map((r) => r.dli_daily)),
+    fruit_load: getBenchmarkValue(zoneId, baseWeek, 'fruit_load') ?? meanArr(trainRows.map((r) => r.fruit_load)),
+  };
+
+  const baseOffsets = {
+    dli_daily: lastRow.dli_daily - refBaseline.dli_daily,
+    t_mean: lastRow.t_mean - refBaseline.t_mean,
+    vpd_mean: lastRow.vpd_mean - refBaseline.vpd_mean,
+    fruit_load: lastRow.fruit_load - refBaseline.fruit_load,
+  };
+
+  const baseEnvByWeek = new Map<number, { dli_daily: number; t_mean: number; vpd_mean: number; fruit_load: number }>();
+  for (const r of trainRows) {
+    baseEnvByWeek.set(r.week_no, {
+      dli_daily: r.dli_daily,
+      t_mean: r.t_mean,
+      vpd_mean: r.vpd_mean,
+      fruit_load: r.fruit_load,
+    });
+  }
+
+  const firstDli = trainRows[0].dli_daily;
+  const firstTemp = trainRows[0].t_mean;
+
+  const envHistory = trainRows.map((r) => ({
+    dli_daily: r.dli_daily,
+    vpd_mean: r.vpd_mean,
+    fruit_load: r.fruit_load,
+  }));
+
+  const maxHorizon = Math.max(52, baseWeek + 3);
+  interface FutureEnvStep {
+    weekNo: number;
+    dli_daily: number;
+    t_mean: number;
+    vpd_mean: number;
+    fruit_load: number;
+    cum_p_n_8w: number;
+    tr_ratio: number;
+    lagged_dli_7w: number;
+    lagged_temp_7w: number;
+  }
+  const futureEnvSteps: FutureEnvStep[] = [];
+
+  for (let w = baseWeek + 1; w <= maxHorizon; w++) {
+    const stepsAhead = w - baseWeek;
+    const decay = Math.exp(-0.3 * stepsAhead);
+    const cycleW = ((w - 1) % 52) + 1;
+
+    const dliW = (getBenchmarkValue(zoneId, cycleW, 'dli_daily') ?? lastRow.dli_daily) + baseOffsets.dli_daily * decay;
+    const tMeanW = (getBenchmarkValue(zoneId, cycleW, 't_mean') ?? lastRow.t_mean) + baseOffsets.t_mean * decay;
+    const vpdW = (getBenchmarkValue(zoneId, cycleW, 'vpd_mean') ?? lastRow.vpd_mean) + baseOffsets.vpd_mean * decay;
+    const fruitW = (getBenchmarkValue(zoneId, cycleW, 'fruit_load') ?? lastRow.fruit_load) + baseOffsets.fruit_load * decay;
+
+    baseEnvByWeek.set(w, { dli_daily: dliW, t_mean: tMeanW, vpd_mean: vpdW, fruit_load: fruitW });
+    envHistory.push({ dli_daily: dliW, vpd_mean: vpdW, fruit_load: fruitW });
+
+    const recent8 = envHistory.slice(-8);
+    const tempPnSum = recent8.reduce((acc, item) => acc + (item.dli_daily * 0.85 - item.vpd_mean * 1.2), 0);
+    const cumPnW = clip(tempPnSum * 10 + 500, 300, 1200);
+    const trW = 3.5 - 0.02 * fruitW + 0.001 * cumPnW;
+
+    const lagEnv = baseEnvByWeek.get(w - 7);
+    const lagDliW = lagEnv ? lagEnv.dli_daily : firstDli;
+    const lagTempW = lagEnv ? lagEnv.t_mean : firstTemp;
+
+    futureEnvSteps.push({
+      weekNo: w,
+      dli_daily: dliW,
+      t_mean: tMeanW,
+      vpd_mean: vpdW,
+      fruit_load: fruitW,
+      cum_p_n_8w: cumPnW,
+      tr_ratio: trW,
+      lagged_dli_7w: lagDliW,
+      lagged_temp_7w: lagTempW,
+    });
+  }
+
+  const targetMap = new Map<number, number>();
+  for (const r of zoneFull) targetMap.set(r.week_no, r.y_target);
+  const avgTrainTarget = meanArr(trainRows.map((r) => r.y_target));
+
+  let seasonTargetSum = 0;
+  for (let w = 1; w <= 52; w++) {
+    const benchTarget = getBenchmarkValue(zoneId, w, 'y_target');
+    seasonTargetSum +=
+      targetMap.get(w) ??
+      benchTarget ??
+      avgTrainTarget;
+  }
+
+  const cumActual = trainRows.reduce((acc, r) => acc + r.y_actual, 0);
+  const remainingWeeksCount = Math.max(0, 52 - baseWeek);
+
+  const canHoldoutVal = baseWeek >= 12 && trainRows.length >= 12;
+  const valFitRows = canHoldoutVal ? trainRows.slice(0, -3) : [];
+  const valEvalRows = canHoldoutVal ? trainRows.slice(-3) : [];
+  const valWeeksLabel = canHoldoutVal
+    ? `${valEvalRows[0].week_no}~${valEvalRows[valEvalRows.length - 1].week_no}주차`
+    : 'N/A';
+
+  const modelResults: Partial<Record<MlModelName, SingleModelForecast>> = {};
+
+  for (const mName of selectedModels) {
+    const fitted = fitPredictRegressor(mName, X, y, featureKeys);
+    let absErrSum = 0;
+    let sqErrSum = 0;
+    for (let i = 0; i < X.length; i++) {
+      const pIn = fitted.predict(X[i]);
+      const err = y[i] - pIn;
+      absErrSum += Math.abs(err);
+      sqErrSum += err * err;
+    }
+    const mae = absErrSum / X.length;
+    const rmse = Math.sqrt(sqErrSum / X.length);
+
+    let valMae: number | null = null;
+    let valRmse: number | null = null;
+    if (canHoldoutVal) {
+      const XValFit = X.slice(0, -3);
+      const yValFit = y.slice(0, -3);
+      const valFitted = fitPredictRegressor(mName, XValFit, yValFit, featureKeys);
+      const valYieldHist = valFitRows.map((r) => r.y_actual);
+      let valAbsErr = 0;
+      let valSqErr = 0;
+      for (const vRow of valEvalRows) {
+        const vMa3 = meanArr(valYieldHist.slice(-3));
+        const vPred = valFitted.predict([
+          vMa3,
+          vRow.dli_daily,
+          vRow.t_mean,
+          vRow.vpd_mean,
+          vRow.fruit_load,
+          vRow.cum_p_n_8w,
+          vRow.tr_ratio,
+          vRow.lagged_dli_7w,
+          vRow.lagged_temp_7w,
+        ]);
+        const vErr = vRow.y_actual - vPred;
+        valAbsErr += Math.abs(vErr);
+        valSqErr += vErr * vErr;
+        valYieldHist.push(vPred);
+      }
+      valMae = valAbsErr / valEvalRows.length;
+      valRmse = Math.sqrt(valSqErr / valEvalRows.length);
+    }
+
+    const yieldHistory = trainRows.map((r) => r.y_actual);
+    const futurePoints: MlForecastPoint[] = [];
+
+    for (const fStep of futureEnvSteps) {
+      const currMa3 = meanArr(yieldHistory.slice(-3));
+      const yPredRaw = fitted.predict([
+        currMa3,
+        fStep.dli_daily,
+        fStep.t_mean,
+        fStep.vpd_mean,
+        fStep.fruit_load,
+        fStep.cum_p_n_8w,
+        fStep.tr_ratio,
+        fStep.lagged_dli_7w,
+        fStep.lagged_temp_7w,
+      ]);
+      const yPred = Math.max(0.05, yPredRaw * biasFactor);
+      const denom = currMa3 === 0 ? 1 : currMa3;
+      const swingPred = ((yPred - currMa3) / denom) * 100;
+      const absSw = Math.abs(swingPred);
+      const swingLevel: '안정' | '주의' | '위험' =
+        absSw >= 20 ? '위험' : absSw >= 10 ? '주의' : '안정';
+
+      futurePoints.push({
+        weekNo: fStep.weekNo,
+        ma3WeekRef: currMa3,
+        yPred,
+        swingIndexPred: swingPred,
+        swingLevel,
+        isAlert: absSw >= 10.0,
+      });
+      yieldHistory.push(yPred);
+    }
+
+    const shortTermPoints = futurePoints.slice(0, 3);
+    const seasonFuturePoints = futurePoints.filter((p) => p.weekNo <= 52);
+    const cumFuture = seasonFuturePoints.reduce((acc, p) => acc + p.yPred, 0);
+    const totalSeasonPred = cumActual + cumFuture;
+    const achievementRate = seasonTargetSum > 0 ? (totalSeasonPred / seasonTargetSum) * 100 : 0;
+    const shortAvgSwing = shortTermPoints.length
+      ? meanArr(shortTermPoints.map((p) => p.swingIndexPred))
+      : 0;
+
+    modelResults[mName] = {
+      modelName: mName,
+      mae,
+      rmse,
+      valMae,
+      valRmse,
+      futurePoints,
+      shortTermPoints,
+      seasonFuturePoints,
+      cumFuture,
+      totalSeasonPred,
+      achievementRate,
+      shortAvgSwing,
+      featureImportances: fitted.featureImportances,
+    };
+  }
+
+  return {
+    insufficientData: false,
+    canHoldoutVal,
+    valWeeksLabel,
+    trainRows,
+    cumActual,
+    seasonTargetSum,
+    remainingWeeksCount,
+    modelResults,
+    lastObs: {
+      t_mean: lastRow.t_mean,
+      vpd_mean: lastRow.vpd_mean,
+      dli_daily: lastRow.dli_daily,
+      fruit_load: lastRow.fruit_load,
+      lagged_dli_7w: lastRow.lagged_dli_7w,
+      lagged_temp_7w: lastRow.lagged_temp_7w,
+    },
+    refBaseline,
+  };
+}
+
+

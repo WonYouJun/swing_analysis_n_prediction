@@ -1,0 +1,6 @@
+{
+  "name": "FAS-D 스마트팜 스트림릿 기준선 오류 진단 & 솔루션",
+  "description": "Streamlit Cloud 배포 시 cold_start_standards.csv 기준선(빨간선) 누락 원인 분석 및 해결 가이드",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
