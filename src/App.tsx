@@ -259,6 +259,10 @@ export default function App() {
 
     let minVal = allNums.length ? Math.min(...allNums) : -10;
     let maxVal = allNums.length ? Math.max(...allNums) : 10;
+    if (selectedMetric === 'swing_index') {
+      minVal = Math.min(minVal, -26);
+      maxVal = Math.max(maxVal, 26);
+    }
     if (minVal === maxVal) {
       minVal -= 5;
       maxVal += 5;
@@ -1131,7 +1135,7 @@ export default function App() {
                     </h3>
                     <div className="flex flex-wrap items-center gap-4 text-xs font-semibold">
                       {activeZonesTab4.map((z, idx) => {
-                        const zoneColors = ['#2563eb', '#0ea5e9', '#1d4ed8', '#6366f1', '#0284c7'];
+                        const zoneColors = ['#1d4ed8', '#2563eb', '#0284c7', '#4f46e5', '#0ea5e9'];
                         const c = zoneColors[idx % zoneColors.length];
                         return (
                           <span key={z} className="inline-flex items-center gap-1.5" style={{ color: c }}>
@@ -1156,34 +1160,138 @@ export default function App() {
                       className="w-full h-auto max-h-[380px] select-none"
                       onMouseLeave={() => setHoveredWeek(null)}
                     >
-                      {/* Normal Swing Zone (-20 ~ 20) when swing_index is selected */}
-                      {selectedMetric === 'swing_index' &&
-                        chartSeries.minVal < 20 &&
-                        chartSeries.maxVal > -20 && (
-                          <g>
+                      {/* Swing Threshold Bands & Boundary Lines (-10~10 stable, ±10~20 caution, ±20+ danger) */}
+                      {selectedMetric === 'swing_index' && (
+                        <g>
+                          {/* Upper Danger (> 20%) */}
+                          {chartSeries.maxVal > 20 && (
                             <rect
                               x={padL}
-                              y={yPos(Math.min(20, chartSeries.maxVal))}
+                              y={yPos(chartSeries.maxVal)}
                               width={plotW}
-                              height={Math.max(
-                                0,
-                                yPos(Math.max(-20, chartSeries.minVal)) -
-                                  yPos(Math.min(20, chartSeries.maxVal))
-                              )}
-                              fill="#2563eb"
-                              opacity={0.1}
+                              height={Math.max(0, yPos(20) - yPos(chartSeries.maxVal))}
+                              fill="#dc2626"
+                              opacity={0.07}
                             />
-                            <text
-                              x={padL + 8}
-                              y={yPos(Math.min(20, chartSeries.maxVal)) + 14}
-                              fill="#1d4ed8"
-                              fontSize="11"
-                              fontWeight="600"
-                            >
-                              정상 스윙 구간 (-20 ~ 20)
-                            </text>
-                          </g>
-                        )}
+                          )}
+                          {/* Upper Caution (10% ~ 20%) */}
+                          <rect
+                            x={padL}
+                            y={yPos(Math.min(20, chartSeries.maxVal))}
+                            width={plotW}
+                            height={Math.max(0, yPos(10) - yPos(Math.min(20, chartSeries.maxVal)))}
+                            fill="#f59e0b"
+                            opacity={0.11}
+                          />
+                          {/* Stable Zone (-10% ~ 10%) */}
+                          <rect
+                            x={padL}
+                            y={yPos(10)}
+                            width={plotW}
+                            height={Math.max(0, yPos(-10) - yPos(10))}
+                            fill="#dbeafe"
+                            opacity={0.38}
+                          />
+                          {/* Lower Caution (-20% ~ -10%) */}
+                          <rect
+                            x={padL}
+                            y={yPos(-10)}
+                            width={plotW}
+                            height={Math.max(0, yPos(Math.max(-20, chartSeries.minVal)) - yPos(-10))}
+                            fill="#f59e0b"
+                            opacity={0.11}
+                          />
+                          {/* Lower Danger (< -20%) */}
+                          {chartSeries.minVal < -20 && (
+                            <rect
+                              x={padL}
+                              y={yPos(-20)}
+                              width={plotW}
+                              height={Math.max(0, yPos(chartSeries.minVal) - yPos(-20))}
+                              fill="#dc2626"
+                              opacity={0.07}
+                            />
+                          )}
+
+                          {/* Caution Threshold Dashed Lines (±10%) */}
+                          <line
+                            x1={padL}
+                            y1={yPos(10)}
+                            x2={svgW - padR}
+                            y2={yPos(10)}
+                            stroke="#d97706"
+                            strokeWidth={1.6}
+                            strokeDasharray="6 4"
+                          />
+                          <text
+                            x={svgW - padR - 6}
+                            y={yPos(10) - 5}
+                            textAnchor="end"
+                            fill="#b45309"
+                            fontSize="10.5"
+                            fontWeight="700"
+                          >
+                            주의 임계 (+10%)
+                          </text>
+                          <line
+                            x1={padL}
+                            y1={yPos(-10)}
+                            x2={svgW - padR}
+                            y2={yPos(-10)}
+                            stroke="#d97706"
+                            strokeWidth={1.6}
+                            strokeDasharray="6 4"
+                          />
+                          <text
+                            x={svgW - padR - 6}
+                            y={yPos(-10) + 13}
+                            textAnchor="end"
+                            fill="#b45309"
+                            fontSize="10.5"
+                            fontWeight="700"
+                          >
+                            주의 임계 (-10%)
+                          </text>
+
+                          {/* Danger Threshold Dotted Lines (±20%) */}
+                          <line
+                            x1={padL}
+                            y1={yPos(20)}
+                            x2={svgW - padR}
+                            y2={yPos(20)}
+                            stroke="#dc2626"
+                            strokeWidth={1.9}
+                            strokeDasharray="3 3"
+                          />
+                          <text
+                            x={padL + 6}
+                            y={yPos(20) - 5}
+                            fill="#b91c1c"
+                            fontSize="10.5"
+                            fontWeight="700"
+                          >
+                            위험 임계 (+20%)
+                          </text>
+                          <line
+                            x1={padL}
+                            y1={yPos(-20)}
+                            x2={svgW - padR}
+                            y2={yPos(-20)}
+                            stroke="#dc2626"
+                            strokeWidth={1.9}
+                            strokeDasharray="3 3"
+                          />
+                          <text
+                            x={padL + 6}
+                            y={yPos(-20) + 13}
+                            fill="#b91c1c"
+                            fontSize="10.5"
+                            fontWeight="700"
+                          >
+                            위험 임계 (-20%)
+                          </text>
+                        </g>
+                      )}
 
                       {/* Horizontal grid + Y labels */}
                       {yTicks.map((tick, i) => {
@@ -1281,7 +1389,7 @@ export default function App() {
 
                       {/* Actual Zone Lines with distinct colors */}
                       {activeZonesTab4.map((zone, zIdx) => {
-                        const zoneColors = ['#2563eb', '#0ea5e9', '#1d4ed8', '#6366f1', '#0284c7'];
+                        const zoneColors = ['#1d4ed8', '#2563eb', '#0284c7', '#4f46e5', '#0ea5e9'];
                         const strokeColor = zoneColors[zIdx % zoneColors.length];
                         const pts = chartSeries.weeks
                           .map((w) => {
@@ -1296,7 +1404,7 @@ export default function App() {
                             <polyline
                               fill="none"
                               stroke={strokeColor}
-                              strokeWidth={zIdx === 0 ? 2.4 : 2.0}
+                              strokeWidth={zIdx === 0 ? 2.6 : 2.1}
                               strokeDasharray={zIdx === 0 ? undefined : '6 3'}
                               points={pts}
                             />
@@ -1308,8 +1416,10 @@ export default function App() {
                                   key={`ac-${zone}-${w}`}
                                   cx={xPos(w)}
                                   cy={yPos(val)}
-                                  r={hoveredWeek === w ? 5 : 3}
+                                  r={hoveredWeek === w ? 5.2 : 3.3}
                                   fill={strokeColor}
+                                  stroke="#ffffff"
+                                  strokeWidth={1}
                                 />
                               );
                             })}
@@ -1365,6 +1475,23 @@ export default function App() {
                       </div>
                     )}
                   </div>
+
+                  {selectedMetric === 'swing_index' && (
+                    <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold">
+                      <span className="px-2.5 py-1 rounded-full bg-[#eff6ff] text-[#1d4ed8] border border-[#bfdbfe]">
+                        실제값 곡선 (#1D4ED8 / #2563EB)
+                      </span>
+                      <span className="px-2.5 py-1 rounded-full bg-[#f0f7ff] text-[#1e40af] border border-[#bfdbfe]">
+                        안정 구간 (-10% ~ +10%)
+                      </span>
+                      <span className="px-2.5 py-1 rounded-full bg-[#fffbeb] text-[#b45309] border border-[#fde68a]">
+                        주의 임계 경계 (±10% 파선 · ±10~20%)
+                      </span>
+                      <span className="px-2.5 py-1 rounded-full bg-[#fef2f2] text-[#b91c1c] border border-[#fecaca]">
+                        위험 임계 경계 (±20% 점선 · ±20% 초과)
+                      </span>
+                    </div>
+                  )}
 
                   <div className="bg-[#eff6ff] border border-[#bfdbfe] rounded-xl px-4 py-2.5 text-xs font-semibold text-[#1e3a8a]">
                     안내: 파란색 계열 선과 점은 구역별 실제 수집/연산 데이터이며, 빨간색 선과 점은 토마토 생육 표준 9S-9P 관리기준선입니다.

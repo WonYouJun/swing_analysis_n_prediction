@@ -1062,8 +1062,6 @@ with tab4:
                     st.warning("선택된 조건에 해당하는 데이터가 없습니다.")
                 else:
                     var_label = col_options.get(selected_col_key, selected_col_key)
-                    st.markdown(f"#### 📉 **[{var_label}] 실제값(파란색) vs 9S-9P 기준선(빨간색) 비교**")
-
                     ref_col_expected = f"st_{selected_col_key}".strip()
                     cleaned_bench_columns = [str(c).strip().replace("\ufeff", "") for c in df_bench.columns]
 
@@ -1074,8 +1072,13 @@ with tab4:
                             break
 
                     has_bench_col = (matched_ref_col is not None) and (not df_bench.empty)
+                    has_valid_bench = (
+                        has_bench_col
+                        and (not pd.to_numeric(df_bench[matched_ref_col], errors="coerce").dropna().empty)
+                    )
 
-                    if has_bench_col:
+                    if has_valid_bench:
+                        st.markdown(f"#### 📉 **[{var_label}] 실제값(파란색) vs 9S-9P 기준선(빨간색) 비교**")
                         # CSV 내부에 구역별로 다른 기준값이 존재하는지 확인
                         has_zone_diff = False
                         if "zone_id" in df_bench.columns:
@@ -1106,112 +1109,246 @@ with tab4:
 
                             if has_zone_diff:
                                 st.caption("ℹ️ 참고: `cold_start_standards.csv` 내 구역별 기준값이 서로 달라, 토마토 공통 표준 환경(Zone_A 기준) 단일 기준선으로 통합하여 비교합니다.")
-
-                    if has_bench_col and PLOTLY_AVAILABLE:
-                        actual_palette = ["#2563eb", "#0ea5e9", "#1d4ed8", "#6366f1", "#0284c7"]
-                        long_data = []
-                        color_map = {}
-
-                        if bench_mode == "단일 표준 기준선 (모든 구역 공통)":
-                            merged_plot_df = pd.merge(
-                                filtered_actual[["week_no", "zone_id", selected_col_key]],
-                                df_bench_std[["week_no", "std_ref_val"]],
-                                on="week_no",
-                                how="left",
+                    else:
+                        if selected_col_key == "swing_index":
+                            st.markdown(f"#### 📉 **[{var_label}] 실제값(파란색) 및 스윙 임계 경계 구간 비교**")
+                            st.info(
+                                f"💡 안내: `cold_start_standards.csv`가 미검출되었거나 `{ref_col_expected}` 기준선 값이 비어 있어, "
+                                "기본 **스윙 경계 구간(안정 ±10% · 주의 ±10~20% · 위험 ±20%)**과 함께 표시합니다."
                             )
-
-                            for z_idx, z in enumerate(selected_zones):
-                                act_label = f"{z} (실제)"
-                                color_map[act_label] = actual_palette[z_idx % len(actual_palette)]
-                                sub_z = merged_plot_df[merged_plot_df["zone_id"] == z]
-                                for _, row in sub_z.iterrows():
-                                    if pd.notna(row[selected_col_key]):
-                                        long_data.append({
-                                            "주차 (Week)": row["week_no"],
-                                            "구분": act_label,
-                                            "값": row[selected_col_key],
-                                        })
-
-                            std_label = "9S-9P 표준 기준선"
-                            color_map[std_label] = "#e74c3c"
-                            actual_weeks = filtered_actual["week_no"].unique()
-                            std_rows = df_bench_std[df_bench_std["week_no"].isin(actual_weeks)]
-                            for _, row in std_rows.iterrows():
-                                if pd.notna(row["std_ref_val"]):
-                                    long_data.append({
-                                        "주차 (Week)": row["week_no"],
-                                        "구분": std_label,
-                                        "값": row["std_ref_val"],
-                                    })
                         else:
-                            filtered_bench = df_bench[df_bench["zone_id"].isin(selected_zones)].copy()
-                            merged_plot_df = pd.merge(
-                                filtered_actual[["week_no", "zone_id", selected_col_key]],
-                                filtered_bench[["week_no", "zone_id", matched_ref_col]],
-                                on=["week_no", "zone_id"],
-                                how="left",
+                            st.markdown(f"#### 📉 **[{var_label}] 실제값(파란색) 시계열 비교**")
+                            st.info(
+                                f"💡 안내: 선택하신 **{var_label}** 변수에 대응하는 9S-9P `st_` 기준선 컬럼(`{ref_col_expected}`)이 "
+                                "`cold_start_standards.csv`에 정의되어 있지 않거나 CSV가 로드되지 않았습니다."
                             )
 
-                            ref_palette = ["#e74c3c", "#f97316", "#dc2626", "#fb7185", "#be123c"]
-                            for z_idx, z in enumerate(selected_zones):
-                                act_label = f"{z} (실제)"
-                                ref_label = f"{z} (9S-9P 기준)"
-                                color_map[act_label] = actual_palette[z_idx % len(actual_palette)]
-                                color_map[ref_label] = ref_palette[z_idx % len(ref_palette)]
+                    actual_palette = ["#1d4ed8", "#2563eb", "#0284c7", "#4f46e5", "#0ea5e9"]
+                    ref_palette = ["#e74c3c", "#f97316", "#dc2626", "#fb7185", "#be123c"]
 
-                            for _, row in merged_plot_df.iterrows():
-                                w = row["week_no"]
-                                z = row["zone_id"]
-                                val_actual = row[selected_col_key]
-                                val_ref = row[matched_ref_col]
-                                if pd.notna(val_actual):
-                                    long_data.append({"주차 (Week)": w, "구분": f"{z} (실제)", "값": val_actual})
-                                if pd.notna(val_ref):
-                                    long_data.append({"주차 (Week)": w, "구분": f"{z} (9S-9P 기준)", "값": val_ref})
+                    if PLOTLY_AVAILABLE:
+                        fig = go.Figure()
+                        all_y_vals = []
 
-                        df_plot = pd.DataFrame(long_data)
-
-                        if not df_plot.empty:
-                            fig = px.line(
-                                df_plot,
-                                x="주차 (Week)",
-                                y="값",
-                                color="구분",
-                                color_discrete_map=color_map,
-                                markers=True
-                            )
-                            if selected_col_key == "swing_index":
-                                fig.add_hrect(
-                                    y0=-20, y1=20,
-                                    fillcolor="#2563eb", opacity=0.08,
-                                    layer="below", line_width=0,
-                                    annotation_text="정상 스윙 구간 (-20 ~ 20)",
-                                    annotation_position="top left",
-                                    annotation_font_size=11,
-                                    annotation_font_color="#1d4ed8"
+                        if has_valid_bench:
+                            if bench_mode == "단일 표준 기준선 (모든 구역 공통)":
+                                merged_plot_df = pd.merge(
+                                    filtered_actual[["week_no", "zone_id", selected_col_key]],
+                                    df_bench_std[["week_no", "std_ref_val"]],
+                                    on="week_no",
+                                    how="left",
                                 )
-                            fig.update_layout(
-                                xaxis_title="주차 (Week)",
-                                yaxis_title=var_label,
-                                legend_title="범례",
-                                height=470,
-                                plot_bgcolor="#ffffff",
-                                paper_bgcolor="#ffffff",
-                                font=dict(family="Plus Jakarta Sans, Noto Sans KR, sans-serif", color="#0f172a"),
-                                hovermode="x unified",
-                                margin=dict(l=20, r=20, t=30, b=20),
+
+                                for z_idx, z in enumerate(selected_zones):
+                                    z_color = actual_palette[z_idx % len(actual_palette)]
+                                    sub_z = merged_plot_df[merged_plot_df["zone_id"] == z].dropna(subset=[selected_col_key]).sort_values("week_no")
+                                    if not sub_z.empty:
+                                        all_y_vals.extend(sub_z[selected_col_key].astype(float).tolist())
+                                        fig.add_trace(
+                                            go.Scatter(
+                                                x=sub_z["week_no"],
+                                                y=sub_z[selected_col_key],
+                                                mode="lines+markers",
+                                                name=f"{z} (실제)",
+                                                line=dict(color=z_color, width=2.8),
+                                                marker=dict(size=6.5, color=z_color, line=dict(width=1.2, color="#ffffff")),
+                                            )
+                                        )
+
+                                actual_weeks = filtered_actual["week_no"].unique()
+                                std_rows = df_bench_std[df_bench_std["week_no"].isin(actual_weeks)].dropna(subset=["std_ref_val"]).sort_values("week_no")
+                                if not std_rows.empty:
+                                    all_y_vals.extend(std_rows["std_ref_val"].astype(float).tolist())
+                                    fig.add_trace(
+                                        go.Scatter(
+                                            x=std_rows["week_no"],
+                                            y=std_rows["std_ref_val"],
+                                            mode="lines+markers",
+                                            name="9S-9P 표준 기준선",
+                                            line=dict(color="#e74c3c", width=2.4),
+                                            marker=dict(size=6, symbol="diamond", color="#e74c3c", line=dict(width=1, color="#ffffff")),
+                                        )
+                                    )
+                            else:
+                                filtered_bench = df_bench[df_bench["zone_id"].isin(selected_zones)].copy()
+                                merged_plot_df = pd.merge(
+                                    filtered_actual[["week_no", "zone_id", selected_col_key]],
+                                    filtered_bench[["week_no", "zone_id", matched_ref_col]],
+                                    on=["week_no", "zone_id"],
+                                    how="left",
+                                )
+
+                                for z_idx, z in enumerate(selected_zones):
+                                    z_color = actual_palette[z_idx % len(actual_palette)]
+                                    r_color = ref_palette[z_idx % len(ref_palette)]
+                                    sub_z = merged_plot_df[merged_plot_df["zone_id"] == z].sort_values("week_no")
+                                    sub_act = sub_z.dropna(subset=[selected_col_key])
+                                    if not sub_act.empty:
+                                        all_y_vals.extend(sub_act[selected_col_key].astype(float).tolist())
+                                        fig.add_trace(
+                                            go.Scatter(
+                                                x=sub_act["week_no"],
+                                                y=sub_act[selected_col_key],
+                                                mode="lines+markers",
+                                                name=f"{z} (실제)",
+                                                line=dict(color=z_color, width=2.8),
+                                                marker=dict(size=6.5, color=z_color, line=dict(width=1.2, color="#ffffff")),
+                                            )
+                                        )
+                                    sub_ref = sub_z.dropna(subset=[matched_ref_col])
+                                    if not sub_ref.empty:
+                                        all_y_vals.extend(sub_ref[matched_ref_col].astype(float).tolist())
+                                        fig.add_trace(
+                                            go.Scatter(
+                                                x=sub_ref["week_no"],
+                                                y=sub_ref[matched_ref_col],
+                                                mode="lines+markers",
+                                                name=f"{z} (9S-9P 기준)",
+                                                line=dict(color=r_color, width=2.2),
+                                                marker=dict(size=5.5, symbol="diamond", color=r_color, line=dict(width=1, color="#ffffff")),
+                                            )
+                                        )
+                        else:
+                            for z_idx, z in enumerate(selected_zones):
+                                z_color = actual_palette[z_idx % len(actual_palette)]
+                                sub_z = filtered_actual[filtered_actual["zone_id"] == z].dropna(subset=[selected_col_key]).sort_values("week_no")
+                                if not sub_z.empty:
+                                    all_y_vals.extend(sub_z[selected_col_key].astype(float).tolist())
+                                    fig.add_trace(
+                                        go.Scatter(
+                                            x=sub_z["week_no"],
+                                            y=sub_z[selected_col_key],
+                                            mode="lines+markers",
+                                            name=f"{z} (실제)",
+                                            line=dict(color=z_color, width=2.8),
+                                            marker=dict(size=6.5, color=z_color, line=dict(width=1.2, color="#ffffff")),
+                                        )
+                                    )
+
+                        if selected_col_key == "swing_index":
+                            y_lower = min(-28.0, float(min(all_y_vals)) - 4.0) if all_y_vals else -28.0
+                            y_upper = max(28.0, float(max(all_y_vals)) + 4.0) if all_y_vals else 28.0
+
+                            # 배경 임계 밴드 (위험 / 주의 / 안정) - 실제값 곡선 뒤쪽에 배치
+                            fig.add_hrect(y0=20.0, y1=y_upper, fillcolor="rgba(220, 38, 38, 0.07)", layer="below", line_width=0)
+                            fig.add_hrect(y0=10.0, y1=20.0, fillcolor="rgba(245, 158, 11, 0.11)", layer="below", line_width=0)
+                            fig.add_hrect(y0=-10.0, y1=10.0, fillcolor="rgba(219, 234, 254, 0.36)", layer="below", line_width=0)
+                            fig.add_hrect(y0=-20.0, y1=-10.0, fillcolor="rgba(245, 158, 11, 0.11)", layer="below", line_width=0)
+                            fig.add_hrect(y0=y_lower, y1=-20.0, fillcolor="rgba(220, 38, 38, 0.07)", layer="below", line_width=0)
+
+                            # 0% 중심 기준선
+                            fig.add_hline(y=0.0, line_dash="solid", line_color="#94a3b8", line_width=1.2, layer="below")
+
+                            # 주의 임계 경계선 (±10%)
+                            fig.add_hline(
+                                y=10.0,
+                                line_dash="dash",
+                                line_color="#d97706",
+                                line_width=1.8,
+                                annotation_text="주의 임계 (+10%)",
+                                annotation_position="top right",
+                                annotation_font_size=11,
+                                annotation_font_color="#b45309",
+                                annotation_bgcolor="rgba(255, 251, 235, 0.92)",
                             )
-                            fig.update_xaxes(showgrid=True, gridcolor="#eff6ff", zeroline=False)
-                            fig.update_yaxes(showgrid=True, gridcolor="#eff6ff", zerolinecolor="#bfdbfe")
-                            st.plotly_chart(fig, use_container_width=True)
-                            st.info("💡 안내: **파란색 계열 선과 점**은 구역별 실제 수집/연산 데이터이며, **빨간색 선과 점**은 토마토 생육 표준 9S-9P 관리기준선입니다.")
+                            fig.add_hline(
+                                y=-10.0,
+                                line_dash="dash",
+                                line_color="#d97706",
+                                line_width=1.8,
+                                annotation_text="주의 임계 (-10%)",
+                                annotation_position="bottom right",
+                                annotation_font_size=11,
+                                annotation_font_color="#b45309",
+                                annotation_bgcolor="rgba(255, 251, 235, 0.92)",
+                            )
 
-                            st.markdown("---")
-                            st.markdown('<div class="sf-group-label">📋 상세 비교 데이터 테이블</div>', unsafe_allow_html=True)
+                            # 위험 임계 경계선 (±20%)
+                            fig.add_hline(
+                                y=20.0,
+                                line_dash="dot",
+                                line_color="#dc2626",
+                                line_width=2.1,
+                                annotation_text="위험 임계 (+20%)",
+                                annotation_position="top left",
+                                annotation_font_size=11,
+                                annotation_font_color="#b91c1c",
+                                annotation_bgcolor="rgba(254, 242, 242, 0.92)",
+                            )
+                            fig.add_hline(
+                                y=-20.0,
+                                line_dash="dot",
+                                line_color="#dc2626",
+                                line_width=2.1,
+                                annotation_text="위험 임계 (-20%)",
+                                annotation_position="bottom left",
+                                annotation_font_size=11,
+                                annotation_font_color="#b91c1c",
+                                annotation_bgcolor="rgba(254, 242, 242, 0.92)",
+                            )
 
-                            pivot_actual_tbl = filtered_actual.pivot(index="week_no", columns="zone_id", values=selected_col_key)
-                            plot_table_data = pd.DataFrame(index=sorted(filtered_actual["week_no"].unique()))
+                            fig.update_yaxes(range=[y_lower, y_upper])
+                        elif selected_col_key == "yield_swing_delta":
+                            fig.add_hline(
+                                y=0.0,
+                                line_dash="dash",
+                                line_color="#64748b",
+                                line_width=1.5,
+                                annotation_text="목표 수확량 일치선 (0)",
+                                annotation_position="top left",
+                                annotation_font_size=11,
+                                annotation_font_color="#475569",
+                            )
 
+                        fig.update_layout(
+                            xaxis_title="주차 (Week)",
+                            yaxis_title=var_label,
+                            legend_title="범례",
+                            height=480,
+                            plot_bgcolor="#ffffff",
+                            paper_bgcolor="#ffffff",
+                            font=dict(family="Plus Jakarta Sans, Noto Sans KR, sans-serif", color="#0f172a"),
+                            hovermode="x unified",
+                            margin=dict(l=20, r=20, t=35, b=20),
+                        )
+                        fig.update_xaxes(showgrid=True, gridcolor="#eff6ff", zeroline=False)
+                        fig.update_yaxes(showgrid=True, gridcolor="#eff6ff", zerolinecolor="#bfdbfe")
+                        st.plotly_chart(fig, use_container_width=True)
+
+                        if selected_col_key == "swing_index":
+                            st.markdown(
+                                """
+                                <div style="display:flex; flex-wrap:wrap; align-items:center; gap:0.5rem; margin:0.2rem 0 0.65rem 0;">
+                                    <span style="display:inline-flex; align-items:center; gap:0.35rem; padding:0.25rem 0.7rem; border-radius:9999px; font-size:0.75rem; font-weight:700; background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe;">
+                                        🔵 실제값 곡선 (#1D4ED8 / #2563EB)
+                                    </span>
+                                    <span style="display:inline-flex; align-items:center; gap:0.35rem; padding:0.25rem 0.7rem; border-radius:9999px; font-size:0.75rem; font-weight:700; background:#f0f7ff; color:#1e40af; border:1px solid #bfdbfe;">
+                                        🟦 안정 구간 (-10% ~ +10%)
+                                    </span>
+                                    <span style="display:inline-flex; align-items:center; gap:0.35rem; padding:0.25rem 0.7rem; border-radius:9999px; font-size:0.75rem; font-weight:700; background:#fffbeb; color:#b45309; border:1px solid #fde68a;">
+                                        🟧 주의 임계 경계 (±10% 파선 · ±10~20% 밴드)
+                                    </span>
+                                    <span style="display:inline-flex; align-items:center; gap:0.35rem; padding:0.25rem 0.7rem; border-radius:9999px; font-size:0.75rem; font-weight:700; background:#fef2f2; color:#b91c1c; border:1px solid #fecaca;">
+                                        🟥 위험 임계 경계 (±20% 점선 · ±20% 초과 밴드)
+                                    </span>
+                                </div>
+                                """,
+                                unsafe_allow_html=True,
+                            )
+
+                        if has_valid_bench:
+                            st.info("💡 안내: **파란색 계열 실선과 원형 점**은 구역별 실제 수집/연산 데이터이며, **빨간색 다이아몬드 선**은 토마토 생육 표준 9S-9P 관리기준선입니다.")
+
+                        st.markdown("---")
+                        st.markdown(
+                            f'<div class="sf-group-label">{"📋 상세 비교 데이터 테이블" if has_valid_bench else "📋 상세 데이터 테이블"}</div>',
+                            unsafe_allow_html=True,
+                        )
+
+                        pivot_actual_tbl = filtered_actual.pivot(index="week_no", columns="zone_id", values=selected_col_key)
+                        plot_table_data = pd.DataFrame(index=sorted(filtered_actual["week_no"].unique()))
+
+                        if has_valid_bench:
                             if bench_mode == "단일 표준 기준선 (모든 구역 공통)":
                                 std_series = df_bench_std.set_index("week_no")["std_ref_val"]
                                 plot_table_data["9S-9P 표준 기준선"] = std_series.reindex(plot_table_data.index)
@@ -1225,58 +1362,59 @@ with tab4:
                                         plot_table_data[f"{z} (실제)"] = pivot_combined[(selected_col_key, z)]
                                     if (matched_ref_col, z) in pivot_combined.columns:
                                         plot_table_data[f"{z} (9S-9P 기준)"] = pivot_combined[(matched_ref_col, z)]
-
-                            st.dataframe(
-                                plot_table_data.reset_index().rename(columns={"index": "주차 (Week)", "week_no": "주차 (Week)"}),
-                                use_container_width=True,
-                                height=350
-                            )
-
-                    elif has_bench_col and not PLOTLY_AVAILABLE:
-                        st.warning("⚠️ 현재 환경에 `plotly` 패키지가 설치되어 있지 않아 Streamlit 기본 차트로 기준선과 함께 표시합니다.")
-                        pivot_actual_tbl = filtered_actual.pivot(index="week_no", columns="zone_id", values=selected_col_key)
-                        pivot_chart = pd.DataFrame(index=sorted(filtered_actual["week_no"].unique()))
-                        if bench_mode == "단일 표준 기준선 (모든 구역 공통)":
-                            std_series = df_bench_std.set_index("week_no")["std_ref_val"]
-                            pivot_chart["9S-9P 표준 기준선"] = std_series.reindex(pivot_chart.index)
+                        else:
                             for z in selected_zones:
                                 if z in pivot_actual_tbl.columns:
-                                    pivot_chart[f"{z} (실제)"] = pivot_actual_tbl[z]
-                        else:
-                            filtered_bench = df_bench[df_bench["zone_id"].isin(selected_zones)].copy()
-                            merged_plot_df = pd.merge(
-                                filtered_actual[["week_no", "zone_id", selected_col_key]],
-                                filtered_bench[["week_no", "zone_id", matched_ref_col]],
-                                on=["week_no", "zone_id"],
-                                how="left"
-                            )
-                            for z in selected_zones:
-                                sub = merged_plot_df[merged_plot_df["zone_id"] == z].set_index("week_no")
-                                if selected_col_key in sub.columns:
-                                    pivot_chart[f"{z} (실제)"] = sub[selected_col_key]
-                                if matched_ref_col in sub.columns:
-                                    pivot_chart[f"{z} (9S-9P 기준)"] = sub[matched_ref_col]
+                                    plot_table_data[f"{z} (실제)"] = pivot_actual_tbl[z]
 
-                        st.line_chart(pivot_chart)
-                        st.markdown("---")
-                        st.markdown('<div class="sf-group-label">📋 상세 비교 데이터 테이블</div>', unsafe_allow_html=True)
                         st.dataframe(
-                            pivot_chart.reset_index().rename(columns={"index": "주차 (Week)"}),
+                            plot_table_data.reset_index().rename(columns={"index": "주차 (Week)", "week_no": "주차 (Week)"}),
                             use_container_width=True,
                             height=350
                         )
 
                     else:
-                        pivot_actual = filtered_actual.pivot(index="week_no", columns="zone_id", values=selected_col_key)
-                        pivot_actual.columns = [f"{col} (실제)" for col in pivot_actual.columns]
+                        st.warning("⚠️ 현재 환경에 `plotly` 패키지가 설치되어 있지 않아 Streamlit 기본 차트로 표시합니다.")
+                        pivot_actual_tbl = filtered_actual.pivot(index="week_no", columns="zone_id", values=selected_col_key)
+                        pivot_chart = pd.DataFrame(index=sorted(filtered_actual["week_no"].unique()))
+                        if has_valid_bench:
+                            if bench_mode == "단일 표준 기준선 (모든 구역 공통)":
+                                std_series = df_bench_std.set_index("week_no")["std_ref_val"]
+                                pivot_chart["9S-9P 표준 기준선"] = std_series.reindex(pivot_chart.index)
+                                for z in selected_zones:
+                                    if z in pivot_actual_tbl.columns:
+                                        pivot_chart[f"{z} (실제)"] = pivot_actual_tbl[z]
+                            else:
+                                filtered_bench = df_bench[df_bench["zone_id"].isin(selected_zones)].copy()
+                                merged_plot_df = pd.merge(
+                                    filtered_actual[["week_no", "zone_id", selected_col_key]],
+                                    filtered_bench[["week_no", "zone_id", matched_ref_col]],
+                                    on=["week_no", "zone_id"],
+                                    how="left"
+                                )
+                                for z in selected_zones:
+                                    sub = merged_plot_df[merged_plot_df["zone_id"] == z].set_index("week_no")
+                                    if selected_col_key in sub.columns:
+                                        pivot_chart[f"{z} (실제)"] = sub[selected_col_key]
+                                    if matched_ref_col in sub.columns:
+                                        pivot_chart[f"{z} (9S-9P 기준)"] = sub[matched_ref_col]
+                        else:
+                            for z in selected_zones:
+                                if z in pivot_actual_tbl.columns:
+                                    pivot_chart[f"{z} (실제)"] = pivot_actual_tbl[z]
 
-                        st.info(f"💡 안내: 선택하신 **{var_label}** 변수에 대응하는 9S-9P `st_` 기준선 컬럼(`{ref_col_expected}`)이 `cold_start_standards.csv`에 정의되어 있지 않거나 CSV가 로드되지 않았습니다.")
-                        st.line_chart(pivot_actual)
+                        pivot_chart_display = pivot_chart.copy()
+                        if selected_col_key == "swing_index":
+                            pivot_chart_display["주의 상한 (+10%)"] = 10.0
+                            pivot_chart_display["주의 하한 (-10%)"] = -10.0
+                            pivot_chart_display["위험 상한 (+20%)"] = 20.0
+                            pivot_chart_display["위험 하한 (-20%)"] = -20.0
 
+                        st.line_chart(pivot_chart_display)
                         st.markdown("---")
-                        st.markdown('<div class="sf-group-label">📋 상세 데이터 테이블</div>', unsafe_allow_html=True)
+                        st.markdown('<div class="sf-group-label">📋 상세 비교 데이터 테이블</div>', unsafe_allow_html=True)
                         st.dataframe(
-                            pivot_actual.reset_index().rename(columns={"week_no": "주차 (Week)"}),
+                            pivot_chart.reset_index().rename(columns={"index": "주차 (Week)"}),
                             use_container_width=True,
                             height=350
                         )
