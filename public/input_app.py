@@ -404,9 +404,61 @@ html body .stApp [data-testid="stTabs"] [data-baseweb="tab-highlight"],
     background: var(--sf-surface);
     border: 1px solid var(--sf-border);
     border-radius: 12px;
-    padding: 0.85rem 1rem;
+    padding: 0.9rem 1rem;
     margin-bottom: 0.75rem;
     box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
+}
+
+.sf-sidebar-guide-title {
+    font-size: 0.8rem;
+    font-weight: 700;
+    color: var(--sf-blue-hover);
+    margin-bottom: 0.6rem;
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+}
+
+.sf-sidebar-guide-item {
+    padding: 0.45rem 0.6rem;
+    border-radius: 8px;
+    background: var(--sf-surface-subtle);
+    border: 1px solid var(--sf-border);
+    margin-bottom: 0.45rem;
+}
+
+.sf-sidebar-guide-item:last-child {
+    margin-bottom: 0;
+}
+
+.sf-sidebar-guide-label {
+    font-size: 0.74rem;
+    font-weight: 700;
+    color: var(--sf-navy);
+    margin-bottom: 0.12rem;
+}
+
+.sf-sidebar-guide-desc {
+    font-size: 0.73rem;
+    color: var(--sf-text-muted);
+    line-height: 1.42;
+}
+
+[data-testid="stSidebar"] [data-testid="stExpander"] {
+    background-color: var(--sf-surface) !important;
+    border: 1px solid var(--sf-border) !important;
+    border-radius: 12px !important;
+    overflow: hidden;
+}
+
+[data-testid="stSidebar"] [data-testid="stExpander"] summary {
+    font-size: 0.8rem !important;
+    font-weight: 600 !important;
+    color: var(--sf-text-muted) !important;
+}
+
+[data-testid="stSidebar"] [data-testid="stExpander"] summary:hover {
+    color: var(--sf-blue-hover) !important;
 }
 
 .sf-insight-card {
@@ -627,47 +679,57 @@ with st.sidebar:
     st.markdown(
         """
         <div class="sf-sidebar-card">
-            <div style="font-size:1.05rem; font-weight:800; color:#0f172a; margin-bottom:4px;">
-                📊 FAS-D Control Hub
+            <div style="display:flex; align-items:center; justify-content:space-between; gap:0.4rem; margin-bottom:6px;">
+                <span style="font-size:1.05rem; font-weight:800; color:#0f172a;">
+                    📊 FAS-D Control Hub
+                </span>
+                <span class="sf-pill sf-pill-blue" style="padding:0.15rem 0.55rem; font-size:0.68rem;">v3.0</span>
             </div>
-            <div style="font-size:0.78rem; color:#475569;">
-                스윙 원인 분석 · ML 예측 엔진<br/>실시간 연동 및 상태 모니터링
+            <div style="font-size:0.78rem; color:#475569; line-height:1.5;">
+                스윙 원인 분석 · ML 예측 엔진<br/>5ha 온실 구역 단위 생육 조향 대시보드
+            </div>
+        </div>
+        <div class="sf-sidebar-card">
+            <div class="sf-sidebar-guide-title">
+                <span>🧭 핵심 분석 가이드</span>
+            </div>
+            <div class="sf-sidebar-guide-item">
+                <div class="sf-sidebar-guide-label">1. 원천 데이터 &amp; 4.8.1절 연산</div>
+                <div class="sf-sidebar-guide-desc">Tab 1·2에서 주간 센서·수확량 입력 시 8주 광합성·7주 시차·스윙 지수 자동 산출</div>
+            </div>
+            <div class="sf-sidebar-guide-item">
+                <div class="sf-sidebar-guide-label">2. 스윙 경보 임계 기준</div>
+                <div class="sf-sidebar-guide-desc">안정 ±10% 이내 · 주의 ±10~20% · 위험 ±20% 이상 및 9S-9P 기준선 비교</div>
+            </div>
+            <div class="sf-sidebar-guide-item">
+                <div class="sf-sidebar-guide-label">3. 원인 진단 &amp; ML 52주 예측</div>
+                <div class="sf-sidebar-guide-desc">2단계 Pearson 상관분석(7주 리드타임)과 9피처 ML 모델별 수확량 전망</div>
             </div>
         </div>
         """,
         unsafe_allow_html=True,
     )
 
-    if not df_bench.empty and BENCHMARK_CSV:
-        st.sidebar.info(f"✅ 9S-9P 기준선 CSV 로드 ({len(df_bench)}행)")
-    else:
-        st.sidebar.warning("⚠️ cold_start_standards.csv 미검출")
+    with st.expander("시스템/디버그 상태 보기", expanded=False):
+        if not df_bench.empty and BENCHMARK_CSV:
+            st.info(f"✅ 9S-9P 기준선 CSV 로드 ({len(df_bench)}행)")
+        else:
+            st.warning("⚠️ cold_start_standards.csv 미검출")
 
-    if PLOTLY_AVAILABLE:
-        st.sidebar.info("📊 Plotly 시계열 엔진: 활성")
-    else:
-        st.sidebar.error("⚠️ Plotly 미설치 (기본 차트 모드)")
+        if PLOTLY_AVAILABLE:
+            st.info("📊 Plotly 시계열 엔진: 활성")
+        else:
+            st.error("⚠️ Plotly 미설치 (기본 차트 모드)")
 
-    if not df_snapshot.empty:
-        max_w = int(df_snapshot["week_no"].max())
-        zone_cnt = df_snapshot["zone_id"].nunique()
-        st.markdown(
-            f"""
-            <div class="sf-sidebar-card">
-                <div style="font-size:0.78rem; font-weight:700; color:#0f172a; margin-bottom:8px;">
-                    🗄️ SQLite DB 요약
-                </div>
-                <div style="display:flex; flex-direction:column; gap:6px; font-size:0.82rem;">
-                    <div><span class="sf-pill sf-pill-blue">총 레코드: {len(df_snapshot):,}행</span></div>
-                    <div><span class="sf-pill sf-pill-blue">운용 구역: {zone_cnt}개 구역</span></div>
-                    <div><span class="sf-pill sf-pill-blue">최신 주차: 1 ~ {max_w}주차</span></div>
-                </div>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-    else:
-        st.sidebar.info("💡 DB에 저장된 데이터가 없습니다. Tab 1 또는 Tab 2에서 데이터를 등록해 주세요.")
+        if SKLEARN_AVAILABLE:
+            st.info("🤖 scikit-learn ML 엔진: 활성")
+        else:
+            st.warning("⚠️ scikit-learn 미설치")
+
+        if df_snapshot.empty:
+            st.caption("💡 DB에 저장된 데이터가 없습니다. Tab 1 또는 Tab 2에서 데이터를 등록해 주세요.")
+        else:
+            st.caption(f"🗄️ DB 연결 정상 (`{os.path.basename(DB_NAME)}`)")
 
 st.markdown(
     """

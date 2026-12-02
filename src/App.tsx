@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   BarChart3,
   CheckCircle2,
+  ChevronDown,
   Database,
   Download,
   FileSpreadsheet,
@@ -38,6 +39,7 @@ export default function App() {
   const [rows, setRows] = useState<SmartFarmRow[]>(() => buildInitialSeedData());
   const [activeTab, setActiveTab] = useState<TabKey>('tab4');
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(true);
+  const [showSystemDebug, setShowSystemDebug] = useState<boolean>(false);
 
   // Tab 1 form state
   const [formState, setFormState] = useState({
@@ -495,46 +497,76 @@ export default function App() {
         {sidebarOpen && (
           <aside className="w-68 shrink-0 bg-[#f8fafc] border-r border-[#e2e8f0] p-4 flex flex-col gap-3.5">
             <div className="bg-white border border-[#e2e8f0] rounded-xl p-3.5">
-              <div className="flex items-center gap-2 font-extrabold text-sm text-[#0f172a]">
-                <BarChart3 className="w-4 h-4 text-[#2563eb]" />
-                <span>FAS-D Control Hub</span>
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 font-extrabold text-sm text-[#0f172a]">
+                  <BarChart3 className="w-4 h-4 text-[#2563eb]" />
+                  <span>FAS-D Control Hub</span>
+                </div>
+                <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-[#eff6ff] text-[#1d4ed8] border border-[#bfdbfe]">
+                  v3.0
+                </span>
               </div>
-              <p className="text-xs text-[#475569] mt-1 leading-relaxed">
+              <p className="text-xs text-[#475569] mt-1.5 leading-relaxed">
                 스윙 원인 분석 · ML 예측 엔진
                 <br />
-                실시간 연동 및 상태 모니터링
+                5ha 온실 구역 단위 생육 조향 대시보드
               </p>
             </div>
 
-            <div className="bg-[#eff6ff] border border-[#bfdbfe] rounded-xl px-3.5 py-2.5 text-xs font-semibold text-[#1e3a8a] flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4 shrink-0 text-[#2563eb]" />
-              <span>9S-9P 기준선 CSV 로드 (260행)</span>
-            </div>
-
-            <div className="bg-[#eff6ff] border border-[#bfdbfe] rounded-xl px-3.5 py-2.5 text-xs font-semibold text-[#1e3a8a] flex items-center gap-2">
-              <TrendingUp className="w-4 h-4 shrink-0 text-[#2563eb]" />
-              <span>Plotly 시계열 엔진: 활성</span>
-            </div>
-
-            <div className="bg-white border border-[#e2e8f0] rounded-xl p-3.5 space-y-2">
-              <div className="flex items-center gap-1.5 text-xs font-bold text-[#0f172a]">
-                <Database className="w-3.5 h-3.5 text-[#2563eb]" />
-                <span>SQLite DB 요약</span>
+            <div className="bg-white border border-[#e2e8f0] rounded-xl p-3.5 space-y-2.5">
+              <div className="text-xs font-bold text-[#1d4ed8] flex items-center gap-1.5">
+                <Leaf className="w-3.5 h-3.5 text-[#2563eb]" />
+                <span>핵심 분석 가이드</span>
               </div>
-              <div className="space-y-1.5 text-xs text-[#475569] tabular-nums">
-                <div className="flex items-center justify-between py-1 border-b border-[#f1f5f9]">
-                  <span>총 레코드</span>
-                  <span className="font-bold text-[#1d4ed8]">{rows.length.toLocaleString()}행</span>
+              <div className="space-y-2">
+                <div className="bg-[#f8fafc] border border-[#e2e8f0] rounded-lg p-2.5">
+                  <div className="text-[11px] font-bold text-[#0f172a]">1. 원천 데이터 &amp; 4.8.1절 연산</div>
+                  <p className="text-[11px] text-[#475569] mt-0.5 leading-snug">
+                    Tab 1·2에서 주간 센서·수확량 입력 시 8주 광합성·7주 시차·스윙 지수 자동 산출
+                  </p>
                 </div>
-                <div className="flex items-center justify-between py-1 border-b border-[#f1f5f9]">
-                  <span>운용 구역</span>
-                  <span className="font-bold text-[#1d4ed8]">{allZones.length}개 구역</span>
+                <div className="bg-[#f8fafc] border border-[#e2e8f0] rounded-lg p-2.5">
+                  <div className="text-[11px] font-bold text-[#0f172a]">2. 스윙 경보 임계 기준</div>
+                  <p className="text-[11px] text-[#475569] mt-0.5 leading-snug">
+                    안정 ±10% 이내 · 주의 ±10~20% · 위험 ±20% 이상 및 9S-9P 기준선 비교
+                  </p>
                 </div>
-                <div className="flex items-center justify-between py-1">
-                  <span>수집 주차</span>
-                  <span className="font-bold text-[#1d4ed8]">1 ~ {maxWeek}주차</span>
+                <div className="bg-[#f8fafc] border border-[#e2e8f0] rounded-lg p-2.5">
+                  <div className="text-[11px] font-bold text-[#0f172a]">3. 원인 진단 &amp; ML 52주 예측</div>
+                  <p className="text-[11px] text-[#475569] mt-0.5 leading-snug">
+                    2단계 Pearson 상관분석(7주 리드타임)과 9피처 ML 모델별 수확량 전망
+                  </p>
                 </div>
               </div>
+            </div>
+
+            <div className="bg-white border border-[#e2e8f0] rounded-xl overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setShowSystemDebug((prev) => !prev)}
+                className="w-full px-3.5 py-2.5 flex items-center justify-between text-xs font-semibold text-[#475569] hover:text-[#1d4ed8] hover:bg-[#f8fafc] transition-colors cursor-pointer"
+              >
+                <span>시스템/디버그 상태 보기</span>
+                <ChevronDown
+                  className={`w-3.5 h-3.5 transition-transform ${showSystemDebug ? 'rotate-180 text-[#2563eb]' : ''}`}
+                />
+              </button>
+              {showSystemDebug && (
+                <div className="px-3.5 pb-3 pt-1 space-y-2 border-t border-[#f1f5f9]">
+                  <div className="bg-[#eff6ff] border border-[#bfdbfe] rounded-lg px-2.5 py-2 text-[11px] font-semibold text-[#1e3a8a] flex items-center gap-1.5">
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-[#2563eb]" />
+                    <span>9S-9P 기준선 CSV 로드 (260행)</span>
+                  </div>
+                  <div className="bg-[#eff6ff] border border-[#bfdbfe] rounded-lg px-2.5 py-2 text-[11px] font-semibold text-[#1e3a8a] flex items-center gap-1.5">
+                    <TrendingUp className="w-3.5 h-3.5 shrink-0 text-[#2563eb]" />
+                    <span>Plotly 시계열 엔진: 활성</span>
+                  </div>
+                  <div className="bg-[#eff6ff] border border-[#bfdbfe] rounded-lg px-2.5 py-2 text-[11px] font-semibold text-[#1e3a8a] flex items-center gap-1.5">
+                    <Database className="w-3.5 h-3.5 shrink-0 text-[#2563eb]" />
+                    <span>DB 연결 정상 ({rows.length.toLocaleString()}행)</span>
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="mt-auto pt-2 text-[11px] text-[#64748b] leading-relaxed">
