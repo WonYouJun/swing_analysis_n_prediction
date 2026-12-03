@@ -2346,24 +2346,161 @@ with tab6:
                     st.markdown("<div style='height:0.75rem;'></div>", unsafe_allow_html=True)
 
                     # ---------------------------------------------------------
-                    # 3) 통합 시계열 차트 (실제 파란 실선 + 모델별 예측선 동시 비교)
+                    # 3) 통합 시계열 차트 (실제 파란 실선 + 모델별 예측선 동시 비교 + 스윙 가이드)
                     # ---------------------------------------------------------
                     st.markdown(
-                        f'<div class="sf-group-label">📈 [{ml_zone}] 1 ~ 52주차 수확량 실적(파란 실선) vs 선택 모델별 예측 비교</div>',
+                        f'<div class="sf-group-label">📈 [{ml_zone}] 1 ~ 52주차 수확량 실적(파란 실선) vs 선택 모델별 예측 비교 (스윙 가이드 포함)</div>',
                         unsafe_allow_html=True,
                     )
 
                     actual_plot_df = train_ml[train_ml["week_no"] <= 52].copy()
+                    rep_season_df = rep_res["season_df"]
+                    has_forecast_guide = (not rep_season_df.empty) and (not actual_plot_df.empty)
+
+                    if has_forecast_guide:
+                        base_ma3_val = float(rep_season_df["ma_3week_ref"].iloc[0])
+                        guide_weeks = [int(actual_plot_df["week_no"].iloc[-1])] + rep_season_df["week_no"].astype(int).tolist()
+                        guide_ma3 = [base_ma3_val] + rep_season_df["ma_3week_ref"].astype(float).tolist()
+                        guide_u10 = [m * 1.10 for m in guide_ma3]
+                        guide_l10 = [max(0.0, m * 0.90) for m in guide_ma3]
+                        guide_u20 = [m * 1.20 for m in guide_ma3]
+                        guide_l20 = [max(0.0, m * 0.80) for m in guide_ma3]
+                        guide_u_danger = [m * 1.28 for m in guide_ma3]
+                        guide_l_danger = [max(0.0, m * 0.72) for m in guide_ma3]
+
                     if PLOTLY_AVAILABLE:
                         fig_ml = go.Figure()
+
+                        if has_forecast_guide:
+                            # 예측 구간 스윙 가이드 밴드 (위험 외곽 -> 주의 -> 안정 순으로 배경 배치)
+                            # 1) 상단 위험 외곽 (+20% 초과)
+                            fig_ml.add_trace(
+                                go.Scatter(
+                                    x=guide_weeks,
+                                    y=guide_u20,
+                                    mode="lines",
+                                    line=dict(width=0),
+                                    showlegend=False,
+                                    hoverinfo="skip",
+                                )
+                            )
+                            fig_ml.add_trace(
+                                go.Scatter(
+                                    x=guide_weeks,
+                                    y=guide_u_danger,
+                                    mode="lines",
+                                    line=dict(width=0),
+                                    fill="tonexty",
+                                    fillcolor="rgba(220, 38, 38, 0.06)",
+                                    showlegend=False,
+                                    hoverinfo="skip",
+                                )
+                            )
+                            # 2) 하단 위험 외곽 (-20% 미만)
+                            fig_ml.add_trace(
+                                go.Scatter(
+                                    x=guide_weeks,
+                                    y=guide_l_danger,
+                                    mode="lines",
+                                    line=dict(width=0),
+                                    showlegend=False,
+                                    hoverinfo="skip",
+                                )
+                            )
+                            fig_ml.add_trace(
+                                go.Scatter(
+                                    x=guide_weeks,
+                                    y=guide_l20,
+                                    mode="lines",
+                                    line=dict(width=0),
+                                    fill="tonexty",
+                                    fillcolor="rgba(220, 38, 38, 0.06)",
+                                    showlegend=False,
+                                    hoverinfo="skip",
+                                )
+                            )
+                            # 3) 상단 주의 밴드 (+10% ~ +20%)
+                            fig_ml.add_trace(
+                                go.Scatter(
+                                    x=guide_weeks,
+                                    y=guide_u10,
+                                    mode="lines",
+                                    line=dict(width=0),
+                                    showlegend=False,
+                                    hoverinfo="skip",
+                                )
+                            )
+                            fig_ml.add_trace(
+                                go.Scatter(
+                                    x=guide_weeks,
+                                    y=guide_u20,
+                                    mode="lines",
+                                    line=dict(color="#dc2626", width=1.6, dash="dot"),
+                                    fill="tonexty",
+                                    fillcolor="rgba(245, 158, 11, 0.12)",
+                                    name="위험 경계 (±20%)",
+                                    legendgroup="ml_swing_danger",
+                                    hoverinfo="skip",
+                                )
+                            )
+                            # 4) 하단 주의 밴드 (-20% ~ -10%)
+                            fig_ml.add_trace(
+                                go.Scatter(
+                                    x=guide_weeks,
+                                    y=guide_l20,
+                                    mode="lines",
+                                    line=dict(color="#dc2626", width=1.6, dash="dot"),
+                                    showlegend=False,
+                                    legendgroup="ml_swing_danger",
+                                    hoverinfo="skip",
+                                )
+                            )
+                            fig_ml.add_trace(
+                                go.Scatter(
+                                    x=guide_weeks,
+                                    y=guide_l10,
+                                    mode="lines",
+                                    line=dict(width=0),
+                                    fill="tonexty",
+                                    fillcolor="rgba(245, 158, 11, 0.12)",
+                                    showlegend=False,
+                                    hoverinfo="skip",
+                                )
+                            )
+                            # 5) 정상 조향 안정 밴드 (-10% ~ +10%)
+                            fig_ml.add_trace(
+                                go.Scatter(
+                                    x=guide_weeks,
+                                    y=guide_l10,
+                                    mode="lines",
+                                    line=dict(color="#d97706", width=1.4, dash="dash"),
+                                    showlegend=False,
+                                    legendgroup="ml_swing_caution",
+                                    hoverinfo="skip",
+                                )
+                            )
+                            fig_ml.add_trace(
+                                go.Scatter(
+                                    x=guide_weeks,
+                                    y=guide_u10,
+                                    mode="lines",
+                                    line=dict(color="#d97706", width=1.4, dash="dash"),
+                                    fill="tonexty",
+                                    fillcolor="rgba(219, 234, 254, 0.42)",
+                                    name="주의 경계 (±10%)",
+                                    legendgroup="ml_swing_caution",
+                                    hoverinfo="skip",
+                                )
+                            )
+
                         fig_ml.add_trace(
                             go.Scatter(
                                 x=actual_plot_df["week_no"],
                                 y=actual_plot_df["y_actual"],
                                 mode="lines+markers",
                                 name="실제 수확량 (과거~기준 주차)",
-                                line=dict(color="#2563eb", width=3),
-                                marker=dict(size=6, color="#2563eb"),
+                                line=dict(color="#1d4ed8", width=3),
+                                marker=dict(size=6.5, color="#1d4ed8", line=dict(width=1.2, color="#ffffff")),
                             )
                         )
                         for m_name in selected_models:
@@ -2382,7 +2519,7 @@ with tab6:
                                         mode="lines+markers",
                                         name=f"{m_name} 예측",
                                         line=dict(color=style_cfg["color"], width=2.8, dash=style_cfg["dash"]),
-                                        marker=dict(size=5, color=style_cfg["color"]),
+                                        marker=dict(size=5.5, color=style_cfg["color"], line=dict(width=1, color="#ffffff")),
                                     )
                                 )
                         fig_ml.add_vline(
@@ -2396,11 +2533,11 @@ with tab6:
                             xaxis=dict(title="주차 (Week)", range=[1, 52], dtick=4, showgrid=True, gridcolor="#eff6ff"),
                             yaxis=dict(title="주간 수확량 (kg/m²)", showgrid=True, gridcolor="#eff6ff"),
                             legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
-                            height=440,
+                            height=460,
                             plot_bgcolor="#ffffff",
                             paper_bgcolor="#ffffff",
                             hovermode="x unified",
-                            margin=dict(l=20, r=20, t=40, b=20),
+                            margin=dict(l=20, r=20, t=42, b=20),
                             font=dict(family="Plus Jakarta Sans, Noto Sans KR, sans-serif", color="#0f172a"),
                         )
                         st.plotly_chart(fig_ml, use_container_width=True)
@@ -2411,7 +2548,28 @@ with tab6:
                             m_season_df = model_results[m_name]["season_df"]
                             if not m_season_df.empty:
                                 chart_df_fb[f"{m_name} 예측"] = m_season_df.set_index("week_no")["y_pred"]
+                        if has_forecast_guide:
+                            guide_fb = pd.DataFrame({
+                                "주차": guide_weeks,
+                                "주의 상한 (+10%)": guide_u10,
+                                "주의 하한 (-10%)": guide_l10,
+                                "위험 상한 (+20%)": guide_u20,
+                                "위험 하한 (-20%)": guide_l20,
+                            }).set_index("주차")
+                            chart_df_fb = chart_df_fb.join(guide_fb, how="left")
                         st.line_chart(chart_df_fb)
+
+                    st.markdown(
+                        f"""
+                        <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:0.5rem; background:#eff6ff; border:1px solid #bfdbfe; border-radius:10px; padding:0.55rem 0.9rem; margin:0.2rem 0 0.75rem 0; font-size:0.8rem; color:#1e3a8a;">
+                            <span>
+                                💡 <strong>스윙 가이드 안내 ({rep_model_name} 기준)</strong>: 예측 구간 스윙 지수는 직전 3주 이동평균(MA₃) 대비 변동률(<code>(예측치 − MA₃) / MA₃ × 100%</code>) 기준이며,
+                                <strong>±10% 이내 정상 조향(파란 밴드)</strong> · <strong>±10~20% 주의(주황 파선)</strong> · <strong>±20% 이상 위험(빨간 점선)</strong> 범위로 표시됩니다.
+                            </span>
+                        </div>
+                        """,
+                        unsafe_allow_html=True,
+                    )
 
                     # ---------------------------------------------------------
                     # 4) 모델별 성과 및 전망 비교 요약 테이블 (학습 오차 + 홀드아웃 검증 오차)

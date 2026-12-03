@@ -2419,15 +2419,15 @@ export default function App() {
                           )}
                         </div>
 
-                        {/* 3. 통합 시계열 차트 (파란 실선 + 선택 모델별 예측선 동시 비교) */}
+                        {/* 3. 통합 시계열 차트 (파란 실선 + 선택 모델별 예측선 동시 비교 + 스윙 가이드) */}
                         <div className="space-y-2.5">
                           <div className="flex flex-wrap items-center justify-between gap-2 bg-[#eff6ff] text-[#0f172a] px-3 py-2 rounded-lg text-xs font-bold">
                             <span>
-                              [{mlZone}] 1 ~ 52주차 수확량 실적(파란 실선) vs 선택 모델별 예측 비교
+                              [{mlZone}] 1 ~ 52주차 수확량 실적(파란 실선) vs 선택 모델별 예측 비교 (스윙 가이드 포함)
                             </span>
                             <div className="flex flex-wrap items-center gap-3 text-[11px]">
                               <span className="inline-flex items-center gap-1.5">
-                                <span className="w-4 h-0.5 bg-[#2563eb] inline-block" /> 실제 수확량
+                                <span className="w-4 h-0.5 bg-[#1d4ed8] inline-block" /> 실제 수확량
                               </span>
                               {mlModels.map((mName) => {
                                 const cfg = modelCatalog[mName];
@@ -2441,11 +2441,41 @@ export default function App() {
                                   </span>
                                 );
                               })}
+                              <span className="inline-flex items-center gap-1.5 text-[#b45309]">
+                                <span className="w-4 h-0.5 border-t-2 border-dashed border-[#d97706] inline-block" /> 주의 (±10%)
+                              </span>
+                              <span className="inline-flex items-center gap-1.5 text-[#b91c1c]">
+                                <span className="w-4 h-0.5 border-t-2 border-dotted border-[#dc2626] inline-block" /> 위험 (±20%)
+                              </span>
                             </div>
                           </div>
 
                           {(() => {
                             const actualPlot = mlForecast.trainRows.filter((r) => r.week_no <= 52);
+                            const repSeasonPts = repRes?.seasonFuturePoints ?? [];
+                            const lastAct = actualPlot[actualPlot.length - 1];
+                            const hasGuide = Boolean(lastAct && repSeasonPts.length > 0);
+                            const guideNodes = hasGuide
+                              ? [
+                                  {
+                                    weekNo: lastAct.week_no,
+                                    ma3: repSeasonPts[0].ma3WeekRef,
+                                  },
+                                  ...repSeasonPts.map((p) => ({
+                                    weekNo: p.weekNo,
+                                    ma3: p.ma3WeekRef,
+                                  })),
+                                ].map((g) => ({
+                                  weekNo: g.weekNo,
+                                  u10: g.ma3 * 1.1,
+                                  l10: Math.max(0, g.ma3 * 0.9),
+                                  u20: g.ma3 * 1.2,
+                                  l20: Math.max(0, g.ma3 * 0.8),
+                                  uDanger: g.ma3 * 1.28,
+                                  lDanger: Math.max(0, g.ma3 * 0.72),
+                                }))
+                              : [];
+
                             const allPredY: number[] = [];
                             for (const mName of mlModels) {
                               const mRes = mlForecast.modelResults[mName];
@@ -2456,6 +2486,7 @@ export default function App() {
                             const allY = [
                               ...actualPlot.map((r) => r.y_actual),
                               ...allPredY,
+                              ...guideNodes.flatMap((g) => [g.l20, g.u20]),
                             ];
                             const rawMin = allY.length ? Math.min(...allY) : 1;
                             const rawMax = allY.length ? Math.max(...allY) : 5;
@@ -2468,134 +2499,241 @@ export default function App() {
                             const actualPts = actualPlot
                               .map((r) => `${mlX(r.week_no)},${mlY(r.y_actual)}`)
                               .join(' ');
-                            const lastAct = actualPlot[actualPlot.length - 1];
                             const yTickVals = [0, 0.25, 0.5, 0.75, 1].map(
                               (t) => yMin + (yMax - yMin) * t
                             );
 
+                            const buildBandPath = (
+                              topGetter: (g: (typeof guideNodes)[number]) => number,
+                              botGetter: (g: (typeof guideNodes)[number]) => number
+                            ) => {
+                              if (guideNodes.length < 2) return '';
+                              const fwd = guideNodes
+                                .map((g, i) => `${i === 0 ? 'M' : 'L'}${mlX(g.weekNo)},${mlY(topGetter(g))}`)
+                                .join(' ');
+                              const rev = [...guideNodes]
+                                .reverse()
+                                .map((g) => `L${mlX(g.weekNo)},${mlY(botGetter(g))}`)
+                                .join(' ');
+                              return `${fwd} ${rev} Z`;
+                            };
+
+                            const lastGuide = guideNodes[guideNodes.length - 1];
+
                             return (
-                              <div className="border border-[#e2e8f0] rounded-xl bg-white p-3">
-                                <svg
-                                  viewBox={`0 0 ${svgW} ${svgH}`}
-                                  className="w-full h-auto overflow-visible"
-                                  role="img"
-                                  aria-label="1~52주차 실제 및 멀티 모델 예측 수확량 차트"
-                                >
-                                  {yTickVals.map((tv, idx) => (
-                                    <g key={idx}>
-                                      <line
-                                        x1={padL}
-                                        y1={mlY(tv)}
-                                        x2={padL + plotW}
-                                        y2={mlY(tv)}
-                                        stroke="#f1f5f9"
-                                        strokeWidth={1}
-                                      />
-                                      <text
-                                        x={padL - 8}
-                                        y={mlY(tv) + 4}
-                                        textAnchor="end"
-                                        fontSize="11"
-                                        fill="#475569"
-                                      >
-                                        {tv.toFixed(2)}
-                                      </text>
-                                    </g>
-                                  ))}
-
-                                  {[1, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 52].map((w) => (
-                                    <g key={w}>
-                                      <line
-                                        x1={mlX(w)}
-                                        y1={padT}
-                                        x2={mlX(w)}
-                                        y2={padT + plotH}
-                                        stroke="#f8fafc"
-                                        strokeWidth={1}
-                                      />
-                                      <text
-                                        x={mlX(w)}
-                                        y={padT + plotH + 18}
-                                        textAnchor="middle"
-                                        fontSize="11"
-                                        fill="#475569"
-                                      >
-                                        {w}주
-                                      </text>
-                                    </g>
-                                  ))}
-
-                                  <line
-                                    x1={mlX(currentMlBaseWeek)}
-                                    y1={padT}
-                                    x2={mlX(currentMlBaseWeek)}
-                                    y2={padT + plotH}
-                                    stroke="#2563eb"
-                                    strokeWidth={1.5}
-                                    strokeDasharray="4 4"
-                                  />
-                                  <text
-                                    x={mlX(currentMlBaseWeek) + 5}
-                                    y={padT + 14}
-                                    fontSize="11"
-                                    fontWeight="700"
-                                    fill="#2563eb"
+                              <div className="space-y-2">
+                                <div className="border border-[#e2e8f0] rounded-xl bg-white p-3">
+                                  <svg
+                                    viewBox={`0 0 ${svgW} ${svgH}`}
+                                    className="w-full h-auto overflow-visible"
+                                    role="img"
+                                    aria-label="1~52주차 실제 및 멀티 모델 예측 수확량 차트"
                                   >
-                                    기준: {currentMlBaseWeek}주차
-                                  </text>
+                                    {/* Swing Guide Bands over Forecast Region */}
+                                    {hasGuide && guideNodes.length >= 2 && (
+                                      <g>
+                                        <path
+                                          d={buildBandPath((g) => g.uDanger, (g) => g.u20)}
+                                          fill="#dc2626"
+                                          fillOpacity={0.06}
+                                        />
+                                        <path
+                                          d={buildBandPath((g) => g.l20, (g) => g.lDanger)}
+                                          fill="#dc2626"
+                                          fillOpacity={0.06}
+                                        />
+                                        <path
+                                          d={buildBandPath((g) => g.u20, (g) => g.u10)}
+                                          fill="#f59e0b"
+                                          fillOpacity={0.13}
+                                        />
+                                        <path
+                                          d={buildBandPath((g) => g.l10, (g) => g.l20)}
+                                          fill="#f59e0b"
+                                          fillOpacity={0.13}
+                                        />
+                                        <path
+                                          d={buildBandPath((g) => g.u10, (g) => g.l10)}
+                                          fill="#dbeafe"
+                                          fillOpacity={0.44}
+                                        />
 
-                                  {actualPts && (
-                                    <polyline
-                                      fill="none"
-                                      stroke="#2563eb"
-                                      strokeWidth={2.8}
-                                      points={actualPts}
-                                    />
-                                  )}
-                                  {actualPlot.map((r) => (
-                                    <circle
-                                      key={`ml-act-${r.week_no}`}
-                                      cx={mlX(r.week_no)}
-                                      cy={mlY(r.y_actual)}
-                                      r={3}
-                                      fill="#2563eb"
-                                    />
-                                  ))}
-
-                                  {mlModels.map((mName) => {
-                                    const mRes = mlForecast.modelResults[mName];
-                                    if (!mRes || !lastAct || mRes.seasonFuturePoints.length === 0) {
-                                      return null;
-                                    }
-                                    const cfg = modelCatalog[mName];
-                                    const pts = [
-                                      `${mlX(lastAct.week_no)},${mlY(lastAct.y_actual)}`,
-                                      ...mRes.seasonFuturePoints.map(
-                                        (p) => `${mlX(p.weekNo)},${mlY(p.yPred)}`
-                                      ),
-                                    ].join(' ');
-                                    return (
-                                      <g key={`ml-line-${mName}`}>
+                                        {/* ±10% Caution Dashed Lines */}
                                         <polyline
                                           fill="none"
-                                          stroke={cfg.color}
-                                          strokeWidth={2.4}
-                                          strokeDasharray={cfg.dashArray}
-                                          points={pts}
+                                          stroke="#d97706"
+                                          strokeWidth={1.4}
+                                          strokeDasharray="5 4"
+                                          points={guideNodes.map((g) => `${mlX(g.weekNo)},${mlY(g.u10)}`).join(' ')}
                                         />
-                                        {mRes.seasonFuturePoints.map((p) => (
-                                          <circle
-                                            key={`ml-pt-${mName}-${p.weekNo}`}
-                                            cx={mlX(p.weekNo)}
-                                            cy={mlY(p.yPred)}
-                                            r={2.5}
-                                            fill={cfg.color}
-                                          />
-                                        ))}
+                                        <polyline
+                                          fill="none"
+                                          stroke="#d97706"
+                                          strokeWidth={1.4}
+                                          strokeDasharray="5 4"
+                                          points={guideNodes.map((g) => `${mlX(g.weekNo)},${mlY(g.l10)}`).join(' ')}
+                                        />
+
+                                        {/* ±20% Danger Dotted Lines */}
+                                        <polyline
+                                          fill="none"
+                                          stroke="#dc2626"
+                                          strokeWidth={1.6}
+                                          strokeDasharray="3 3"
+                                          points={guideNodes.map((g) => `${mlX(g.weekNo)},${mlY(g.u20)}`).join(' ')}
+                                        />
+                                        <polyline
+                                          fill="none"
+                                          stroke="#dc2626"
+                                          strokeWidth={1.6}
+                                          strokeDasharray="3 3"
+                                          points={guideNodes.map((g) => `${mlX(g.weekNo)},${mlY(g.l20)}`).join(' ')}
+                                        />
+
+                                        {lastGuide && (
+                                          <g fontSize="9.5" fontWeight="700" textAnchor="end">
+                                            <text x={mlX(lastGuide.weekNo) - 3} y={mlY(lastGuide.u20) - 4} fill="#b91c1c">
+                                              +20% 위험
+                                            </text>
+                                            <text x={mlX(lastGuide.weekNo) - 3} y={mlY(lastGuide.u10) - 3} fill="#b45309">
+                                              +10% 주의
+                                            </text>
+                                            <text x={mlX(lastGuide.weekNo) - 3} y={mlY(lastGuide.l10) + 10} fill="#b45309">
+                                              -10% 주의
+                                            </text>
+                                            <text x={mlX(lastGuide.weekNo) - 3} y={mlY(lastGuide.l20) + 11} fill="#b91c1c">
+                                              -20% 위험
+                                            </text>
+                                          </g>
+                                        )}
                                       </g>
-                                    );
-                                  })}
-                                </svg>
+                                    )}
+
+                                    {yTickVals.map((tv, idx) => (
+                                      <g key={idx}>
+                                        <line
+                                          x1={padL}
+                                          y1={mlY(tv)}
+                                          x2={padL + plotW}
+                                          y2={mlY(tv)}
+                                          stroke="#f1f5f9"
+                                          strokeWidth={1}
+                                        />
+                                        <text
+                                          x={padL - 8}
+                                          y={mlY(tv) + 4}
+                                          textAnchor="end"
+                                          fontSize="11"
+                                          fill="#475569"
+                                        >
+                                          {tv.toFixed(2)}
+                                        </text>
+                                      </g>
+                                    ))}
+
+                                    {[1, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 52].map((w) => (
+                                      <g key={w}>
+                                        <line
+                                          x1={mlX(w)}
+                                          y1={padT}
+                                          x2={mlX(w)}
+                                          y2={padT + plotH}
+                                          stroke="#f8fafc"
+                                          strokeWidth={1}
+                                        />
+                                        <text
+                                          x={mlX(w)}
+                                          y={padT + plotH + 18}
+                                          textAnchor="middle"
+                                          fontSize="11"
+                                          fill="#475569"
+                                        >
+                                          {w}주
+                                        </text>
+                                      </g>
+                                    ))}
+
+                                    <line
+                                      x1={mlX(currentMlBaseWeek)}
+                                      y1={padT}
+                                      x2={mlX(currentMlBaseWeek)}
+                                      y2={padT + plotH}
+                                      stroke="#2563eb"
+                                      strokeWidth={1.5}
+                                      strokeDasharray="4 4"
+                                    />
+                                    <text
+                                      x={mlX(currentMlBaseWeek) + 5}
+                                      y={padT + 14}
+                                      fontSize="11"
+                                      fontWeight="700"
+                                      fill="#2563eb"
+                                    >
+                                      기준: {currentMlBaseWeek}주차
+                                    </text>
+
+                                    {actualPts && (
+                                      <polyline
+                                        fill="none"
+                                        stroke="#1d4ed8"
+                                        strokeWidth={2.8}
+                                        points={actualPts}
+                                      />
+                                    )}
+                                    {actualPlot.map((r) => (
+                                      <circle
+                                        key={`ml-act-${r.week_no}`}
+                                        cx={mlX(r.week_no)}
+                                        cy={mlY(r.y_actual)}
+                                        r={3.2}
+                                        fill="#1d4ed8"
+                                        stroke="#ffffff"
+                                        strokeWidth={1}
+                                      />
+                                    ))}
+
+                                    {mlModels.map((mName) => {
+                                      const mRes = mlForecast.modelResults[mName];
+                                      if (!mRes || !lastAct || mRes.seasonFuturePoints.length === 0) {
+                                        return null;
+                                      }
+                                      const cfg = modelCatalog[mName];
+                                      const pts = [
+                                        `${mlX(lastAct.week_no)},${mlY(lastAct.y_actual)}`,
+                                        ...mRes.seasonFuturePoints.map(
+                                          (p) => `${mlX(p.weekNo)},${mlY(p.yPred)}`
+                                        ),
+                                      ].join(' ');
+                                      return (
+                                        <g key={`ml-line-${mName}`}>
+                                          <polyline
+                                            fill="none"
+                                            stroke={cfg.color}
+                                            strokeWidth={2.4}
+                                            strokeDasharray={cfg.dashArray}
+                                            points={pts}
+                                          />
+                                          {mRes.seasonFuturePoints.map((p) => (
+                                            <circle
+                                              key={`ml-pt-${mName}-${p.weekNo}`}
+                                              cx={mlX(p.weekNo)}
+                                              cy={mlY(p.yPred)}
+                                              r={2.5}
+                                              fill={cfg.color}
+                                            />
+                                          ))}
+                                        </g>
+                                      );
+                                    })}
+                                  </svg>
+                                </div>
+
+                                <div className="bg-[#eff6ff] border border-[#bfdbfe] rounded-xl px-3.5 py-2 text-xs text-[#1e3a8a]">
+                                  💡 <strong>스윙 가이드 안내 ({repModelName} 기준)</strong>: 예측 구간의 스윙 지수는 직전 3주 이동평균(MA₃) 대비 변동률(
+                                  <code className="font-mono-num">(예측치 − MA₃) / MA₃ × 100%</code>)로 산출되며,{' '}
+                                  <strong>±10% 이내 정상 조향(파란 밴드)</strong> · <strong>±10~20% 주의(주황 파선)</strong> ·{' '}
+                                  <strong>±20% 이상 위험(빨간 점선)</strong> 기준으로 표시됩니다.
+                                </div>
                               </div>
                             );
                           })()}
