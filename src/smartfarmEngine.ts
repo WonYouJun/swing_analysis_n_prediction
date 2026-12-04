@@ -54,6 +54,7 @@ export interface SmartFarmRow {
   gbi_transp_score: number | null;
   gbi_dryback_score: number | null;
   gbi_score: number | null;
+  current_stage: SteeringStage | null;
   steering_stage: SteeringStage | null;
   steering_active: boolean | null;
   steering_gain: number | null;
@@ -114,6 +115,7 @@ export const FACTOR_LABELS: Record<string, string> = {
   gbi_transp_score: 'GBI 증산점수',
   gbi_dryback_score: 'GBI 드라이백점수',
   gbi_score: 'GBI 생육밸런스 지수',
+  current_stage: '이전 조향 단계',
   steering_stage: '4.2 조향 단계',
   steering_active: '조향 활성 여부',
   steering_gain: '조향 강도 (Gain)',
@@ -225,6 +227,7 @@ export function calculateDerivedVariables(rows: Partial<SmartFarmRow>[]): SmartF
       gbi_transp_score: r.gbi_transp_score ?? null,
       gbi_dryback_score: r.gbi_dryback_score ?? null,
       gbi_score: r.gbi_score ?? null,
+      current_stage: r.current_stage !== undefined && r.current_stage !== null ? normalizeSteeringStage(r.current_stage) : null,
       steering_stage: r.steering_stage ?? null,
       steering_active: r.steering_active ?? null,
       steering_gain: r.steering_gain ?? null,
@@ -300,11 +303,72 @@ export function calculateDerivedVariables(rows: Partial<SmartFarmRow>[]): SmartF
         row.brix_variance = 0.2;
       }
 
+      // 4.2 조향 실측 8개 변수: 업로드 값 우선 보존, 누락 시 파생 공식·기본값으로 자동 채움
+      const rawTransp = row.transpiration_daily;
+      row.transpiration_daily =
+        rawTransp !== null && Number.isFinite(Number(rawTransp))
+          ? Number(rawTransp)
+          : Number(clip(row.dli_daily * 0.11 + row.vpd_mean * 0.45, 1.2, 5.5).toFixed(2));
+      const rawDryback = row.night_dryback_pct;
+      row.night_dryback_pct =
+        rawDryback !== null && Number.isFinite(Number(rawDryback))
+          ? Number(rawDryback)
+          : Number(clip(18.0 - (row.vwc - 55.0) * 0.45, 5.0, 18.0).toFixed(1));
+      row.truss_dist_cm =
+        row.truss_dist_cm !== null && Number.isFinite(Number(row.truss_dist_cm))
+          ? Number(row.truss_dist_cm)
+          : 18.0;
+      row.leaf_posture_code =
+        row.leaf_posture_code !== null && row.leaf_posture_code !== undefined
+          ? normalizeLeafPostureCode(row.leaf_posture_code)
+          : 0;
+      row.leaf_spad =
+        row.leaf_spad !== null && Number.isFinite(Number(row.leaf_spad))
+          ? Number(row.leaf_spad)
+          : 46.0;
+      const rawCumPnD = row.cum_pn_daily;
+      row.cum_pn_daily =
+        rawCumPnD !== null && Number.isFinite(Number(rawCumPnD))
+          ? Number(rawCumPnD)
+          : Number(Math.max(8.0, row.cum_pn_8w / 56.0).toFixed(2));
+      const rawNSup = row.n_supply_daily;
+      row.n_supply_daily =
+        rawNSup !== null && Number.isFinite(Number(rawNSup))
+          ? Number(rawNSup)
+          : Number(Math.max(8.0, row.cum_pn_daily * (row.stem_diameter > 11.4 ? 0.96 : 1.02)).toFixed(2));
+      row.current_stage = row.current_stage ? normalizeSteeringStage(row.current_stage) : 'STANDBY';
+      row.feed_ec = row.feed_ec !== null && Number.isFinite(Number(row.feed_ec)) ? Number(row.feed_ec) : 2.6;
+      row.drain_ec = row.drain_ec !== null && Number.isFinite(Number(row.drain_ec)) ? Number(row.drain_ec) : 3.4;
+      row.screen1_pct = row.screen1_pct !== null && Number.isFinite(Number(row.screen1_pct)) ? Number(row.screen1_pct) : 15;
+      row.screen2_pct = row.screen2_pct !== null && Number.isFinite(Number(row.screen2_pct)) ? Number(row.screen2_pct) : 10;
+
       result.push(row);
     }
   }
 
   return result;
+}
+
+export function normalizeLeafPostureCode(val: unknown): number {
+  if (val === null || val === undefined || val === '') return 0;
+  const num = Number(val);
+  if (Number.isFinite(num)) {
+    if (num < -0.5) return -1;
+    if (num > 0.5) return 1;
+    return 0;
+  }
+  const s = String(val).trim().toUpperCase();
+  if (s.includes('UP') || s.includes('상향') || s.includes('직립') || s.includes('생식')) return -1;
+  if (s.includes('DOWN') || s.includes('하향') || s.includes('처짐') || s.includes('영양')) return 1;
+  return 0;
+}
+
+export function normalizeSteeringStage(val: unknown): SteeringStage {
+  const s = String(val ?? 'STANDBY').trim().toUpperCase();
+  if (s === 'VEG_1' || s === 'VEG_2' || s === 'GEN_1' || s === 'GEN_2' || s === 'STANDBY') {
+    return s;
+  }
+  return 'STANDBY';
 }
 
 /**
@@ -603,6 +667,7 @@ export interface SteeringInput {
   drain_ec: number;
   screen1_pct: number;
   screen2_pct: number;
+  current_stage?: SteeringStage;
 }
 
 export interface SteeringResult {
@@ -613,6 +678,7 @@ export interface SteeringResult {
   gbi_dryback_score: number;
   gbi_score: number;
   tendency_label: string;
+  current_stage: SteeringStage;
   raw_stage: SteeringStage;
   steering_stage: SteeringStage;
   steering_active: boolean;
@@ -767,6 +833,7 @@ export function computeCropSteering(
     gbi_dryback_score: Number(wScore.toFixed(3)),
     gbi_score: Number(gbiScore.toFixed(4)),
     tendency_label: tendencyLabel,
+    current_stage: normalizeSteeringStage(params.current_stage),
     raw_stage: rawStage,
     steering_stage: finalStage,
     steering_active: steeringActive,
@@ -786,6 +853,62 @@ export function computeCropSteering(
     target_screen2_pct: Number(targetSc2.toFixed(1)),
     target_rtr: targetRtr,
   };
+}
+
+export function applyBatchCropSteering(
+  rows: SmartFarmRow[],
+  calib: SteeringCalibConfig = DEFAULT_STEERING_CALIB,
+  targetFilter?: { zone_id: string; week_no: number }
+): SmartFarmRow[] {
+  const nowIso = new Date().toISOString().slice(0, 19);
+  return rows.map((row) => {
+    if (targetFilter && (row.zone_id !== targetFilter.zone_id || row.week_no !== targetFilter.week_no)) {
+      return row;
+    }
+    const refStem = getBenchmarkValue(row.zone_id, row.week_no, 'stem_diameter');
+    const sRes = computeCropSteering(
+      {
+        stem_diameter: row.stem_diameter,
+        ref_stem_diameter: refStem,
+        truss_dist_cm: row.truss_dist_cm ?? 18.0,
+        leaf_posture_code: normalizeLeafPostureCode(row.leaf_posture_code),
+        leaf_spad: row.leaf_spad ?? 46.0,
+        transpiration_daily: row.transpiration_daily ?? 3.6,
+        night_dryback_pct: row.night_dryback_pct ?? 12.0,
+        cum_pn_daily: row.cum_pn_daily ?? Math.max(8.0, row.cum_pn_8w / 56.0),
+        n_supply_daily: row.n_supply_daily ?? 20.0,
+        tr_index: row.tr_index,
+        cwsi: row.cwsi,
+        vwc: row.vwc,
+        t_mean: row.t_mean,
+        t_day: row.t_day,
+        t_night: row.t_night,
+        dli_daily: row.dli_daily,
+        feed_ec: row.feed_ec ?? 2.6,
+        drain_ec: row.drain_ec ?? 3.4,
+        screen1_pct: row.screen1_pct ?? 15,
+        screen2_pct: row.screen2_pct ?? 10,
+        current_stage: normalizeSteeringStage(row.current_stage),
+      },
+      calib
+    );
+    return {
+      ...row,
+      current_stage: normalizeSteeringStage(row.current_stage),
+      cn_ratio: sRes.cn_ratio,
+      gbi_stem_score: sRes.gbi_stem_score,
+      gbi_truss_leaf_score: sRes.gbi_truss_leaf_score,
+      gbi_spad_score: sRes.gbi_spad_score,
+      gbi_transp_score: sRes.gbi_transp_score,
+      gbi_dryback_score: sRes.gbi_dryback_score,
+      gbi_score: sRes.gbi_score,
+      steering_stage: sRes.steering_stage,
+      steering_active: sRes.steering_active,
+      steering_gain: sRes.steering_gain,
+      steering_guardrail: sRes.steering_guardrail,
+      steering_updated_at: nowIso,
+    };
+  });
 }
 
 function logGamma(z: number): number {

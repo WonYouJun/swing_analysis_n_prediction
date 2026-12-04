@@ -23,6 +23,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  applyBatchCropSteering,
   buildInitialSeedData,
   calculateDerivedVariables,
   computeCropSteering,
@@ -30,12 +31,15 @@ import {
   FACTOR_LABELS,
   getBenchmarkValue,
   MlModelName,
+  normalizeLeafPostureCode,
+  normalizeSteeringStage,
   NUMERIC_CHART_KEYS,
   parseCsvText,
   pearsonCorrelationWithPValue,
   runMultiModelForecast,
   SmartFarmRow,
   SteeringCalibConfig,
+  SteeringStage,
 } from './smartfarmEngine';
 
 type TabKey = 'tab1' | 'tab2' | 'tab3' | 'tab4' | 'tab5' | 'tab6' | 'tab7';
@@ -44,15 +48,17 @@ function buildSteeringInputsFromRow(row?: SmartFarmRow | null) {
   if (!row) {
     return {
       stem_diameter: 11.0,
-      truss_dist_cm: 16.5,
+      truss_dist_cm: 18.0,
       leaf_posture_code: 0,
       leaf_spad: 46.0,
-      transpiration_daily: 3.3,
-      night_dryback_pct: 15.8,
+      transpiration_daily: 3.6,
+      night_dryback_pct: 12.0,
       vwc: 60.0,
       tr_index: 2.7,
-      cum_pn_daily: 12.5,
-      n_supply_daily: 12.75,
+      cwsi: 0.2,
+      cum_pn_daily: 20.0,
+      n_supply_daily: 20.0,
+      current_stage: 'STANDBY' as SteeringStage,
       feed_ec: 2.6,
       drain_ec: 3.4,
       screen1_pct: 15,
@@ -71,15 +77,17 @@ function buildSteeringInputsFromRow(row?: SmartFarmRow | null) {
   );
   return {
     stem_diameter: row.stem_diameter,
-    truss_dist_cm: row.truss_dist_cm ?? 16.5,
-    leaf_posture_code: row.leaf_posture_code ?? 0,
+    truss_dist_cm: row.truss_dist_cm ?? 18.0,
+    leaf_posture_code: normalizeLeafPostureCode(row.leaf_posture_code),
     leaf_spad: row.leaf_spad ?? 46.0,
     transpiration_daily: row.transpiration_daily ?? defaultTransp,
     night_dryback_pct: row.night_dryback_pct ?? defaultDryback,
     vwc: row.vwc,
     tr_index: row.tr_index,
+    cwsi: row.cwsi ?? 0.2,
     cum_pn_daily: row.cum_pn_daily ?? defaultCumPnD,
     n_supply_daily: row.n_supply_daily ?? defaultNSup,
+    current_stage: normalizeSteeringStage(row.current_stage),
     feed_ec: row.feed_ec ?? 2.6,
     drain_ec: row.drain_ec ?? 3.4,
     screen1_pct: row.screen1_pct ?? 15,
@@ -117,13 +125,24 @@ export default function App() {
     y_target: 3.0,
     stem_diameter: 11.0,
     stem_shrinkage: 0.4,
+    transpiration_daily: 3.6,
+    night_dryback_pct: 12.0,
+    truss_dist_cm: 18.0,
+    leaf_posture_code: 0,
+    leaf_spad: 46.0,
+    cum_pn_daily: 20.0,
+    n_supply_daily: 20.0,
+    current_stage: 'STANDBY' as SteeringStage,
   });
+  const [showTab1SteeringFields, setShowTab1SteeringFields] = useState<boolean>(false);
   const [tab1LastSaved, setTab1LastSaved] = useState<{
     zone_id: string;
     week_no: number;
     cum_pn_8w: number;
     tr_index: number;
     swing_index: number;
+    gbi_score: number;
+    steering_stage: SteeringStage;
   } | null>(null);
 
   // Tab 2: 4.2 Crop Steering state
@@ -228,38 +247,19 @@ export default function App() {
       dif_temp: Number((formState.t_day - formState.t_night).toFixed(2)),
       rtr: (formState.dli_daily * 10) / Math.max(formState.t_mean, 1),
       dew_point: formState.t_mean - (100 - formState.rh_mean) / 5,
-      ...(prevMatch
-        ? {
-            cum_pn_daily: prevMatch.cum_pn_daily,
-            n_supply_daily: prevMatch.n_supply_daily,
-            cn_ratio: prevMatch.cn_ratio,
-            truss_dist_cm: prevMatch.truss_dist_cm,
-            leaf_posture_code: prevMatch.leaf_posture_code,
-            leaf_spad: prevMatch.leaf_spad,
-            transpiration_daily: prevMatch.transpiration_daily,
-            night_dryback_pct: prevMatch.night_dryback_pct,
-            feed_ec: prevMatch.feed_ec,
-            drain_ec: prevMatch.drain_ec,
-            screen1_pct: prevMatch.screen1_pct,
-            screen2_pct: prevMatch.screen2_pct,
-            gbi_stem_score: prevMatch.gbi_stem_score,
-            gbi_truss_leaf_score: prevMatch.gbi_truss_leaf_score,
-            gbi_spad_score: prevMatch.gbi_spad_score,
-            gbi_transp_score: prevMatch.gbi_transp_score,
-            gbi_dryback_score: prevMatch.gbi_dryback_score,
-            gbi_score: prevMatch.gbi_score,
-            steering_stage: prevMatch.steering_stage,
-            steering_active: prevMatch.steering_active,
-            steering_gain: prevMatch.steering_gain,
-            steering_guardrail: prevMatch.steering_guardrail,
-            steering_updated_at: prevMatch.steering_updated_at,
-          }
-        : {}),
+      feed_ec: prevMatch?.feed_ec ?? 2.6,
+      drain_ec: prevMatch?.drain_ec ?? 3.4,
+      screen1_pct: prevMatch?.screen1_pct ?? 15,
+      screen2_pct: prevMatch?.screen2_pct ?? 10,
     };
     const filtered = rows.filter(
       (r) => !(r.zone_id === formState.zone_id && r.week_no === Number(formState.week_no))
     );
-    const updated = calculateDerivedVariables([...filtered, newRow]);
+    const derived = calculateDerivedVariables([...filtered, newRow]);
+    const updated = applyBatchCropSteering(derived, steeringCalib, {
+      zone_id: formState.zone_id,
+      week_no: Number(formState.week_no),
+    });
     setRows(updated);
     const saved = updated.find(
       (r) => r.zone_id === formState.zone_id && r.week_no === Number(formState.week_no)
@@ -271,6 +271,8 @@ export default function App() {
         cum_pn_8w: saved.cum_pn_8w,
         tr_index: saved.tr_index,
         swing_index: saved.swing_index ?? 0,
+        gbi_score: saved.gbi_score ?? 0,
+        steering_stage: saved.steering_stage ?? 'STANDBY',
       });
       syncActiveTarget(saved.zone_id, saved.week_no, updated, true);
     }
@@ -302,7 +304,6 @@ export default function App() {
     const dbTDay = steerBaseRow?.t_day ?? dbTMean + 3.0;
     const dbTNight = steerBaseRow?.t_night ?? dbTMean - 3.0;
     const dbDli = steerBaseRow?.dli_daily ?? 25.0;
-    const dbCwsi = steerBaseRow?.cwsi ?? 0.2;
     return computeCropSteering(
       {
         stem_diameter: steerInputs.stem_diameter,
@@ -315,7 +316,7 @@ export default function App() {
         cum_pn_daily: steerInputs.cum_pn_daily,
         n_supply_daily: steerInputs.n_supply_daily,
         tr_index: steerInputs.tr_index,
-        cwsi: dbCwsi,
+        cwsi: steerInputs.cwsi,
         vwc: steerInputs.vwc,
         t_mean: dbTMean,
         t_day: dbTDay,
@@ -325,6 +326,7 @@ export default function App() {
         drain_ec: steerInputs.drain_ec,
         screen1_pct: steerInputs.screen1_pct,
         screen2_pct: steerInputs.screen2_pct,
+        current_stage: steerInputs.current_stage,
       },
       steeringCalib
     );
@@ -339,6 +341,7 @@ export default function App() {
           ...r,
           stem_diameter: steerInputs.stem_diameter,
           vwc: steerInputs.vwc,
+          cwsi: steerInputs.cwsi,
           tr_index: steerInputs.tr_index,
           dif_temp: steerResult.target_dif_temp,
           rtr: steerResult.target_rtr,
@@ -354,6 +357,7 @@ export default function App() {
           drain_ec: steerInputs.drain_ec,
           screen1_pct: steerInputs.screen1_pct,
           screen2_pct: steerInputs.screen2_pct,
+          current_stage: steerInputs.current_stage,
           gbi_stem_score: steerResult.gbi_stem_score,
           gbi_truss_leaf_score: steerResult.gbi_truss_leaf_score,
           gbi_spad_score: steerResult.gbi_spad_score,
@@ -427,14 +431,21 @@ export default function App() {
   const handleExecuteBatchCalc = () => {
     if (uploadedPreview.length === 0) return;
     const processed = calculateDerivedVariables(uploadedPreview);
-    setRows(processed);
-    setTab3Computed(processed);
-    setTab3Message(`총 ${processed.length}주차 데이터 자동 연산 및 통합 DB 반영이 완료되었습니다.`);
-    if (processed[0]) {
-      const firstZ = processed[0].zone_id;
-      const maxW = Math.max(...processed.map((r) => r.week_no));
-      if (!selectedZones.includes(firstZ)) setSelectedZones([firstZ]);
-      syncActiveTarget(firstZ, maxW, processed, true);
+    const steered = applyBatchCropSteering(processed, steeringCalib);
+    setRows(steered);
+    setTab3Computed(steered);
+    if (steered.length > 0) {
+      const latestRow = [...steered].sort(
+        (a, b) => a.week_no - b.week_no || a.zone_id.localeCompare(b.zone_id)
+      )[steered.length - 1];
+      if (!selectedZones.includes(latestRow.zone_id)) {
+        setSelectedZones([latestRow.zone_id]);
+      }
+      syncActiveTarget(latestRow.zone_id, latestRow.week_no, steered, true);
+      setTab2Message(null);
+      setTab3Message(
+        `총 ${steered.length}주차 데이터 자동 연산 및 통합 DB 반영이 완료되었습니다. ([${latestRow.zone_id}] ${latestRow.week_no}주차가 Tab 2 생육 조향 기본 타겟으로 자동 동기화되었습니다.)`
+      );
     }
   };
 
@@ -985,7 +996,12 @@ export default function App() {
                       <div className="text-xs text-[#475569] tabular-nums">
                         자동 연계 완료: <code className="font-mono-num">cum_pn_8w={tab1LastSaved.cum_pn_8w.toFixed(1)}</code> ·{' '}
                         <code className="font-mono-num">tr_index={tab1LastSaved.tr_index.toFixed(3)}</code> ·{' '}
-                        <code className="font-mono-num">swing_index={tab1LastSaved.swing_index.toFixed(2)}%</code> (Tab 2·6·7 기본값 반영)
+                        <code className="font-mono-num">swing_index={tab1LastSaved.swing_index.toFixed(2)}%</code> ·{' '}
+                        <code className="font-mono-num">
+                          gbi_score={tab1LastSaved.gbi_score >= 0 ? '+' : ''}
+                          {tab1LastSaved.gbi_score.toFixed(3)} ({tab1LastSaved.steering_stage})
+                        </code>{' '}
+                        (Tab 2·6·7 기본값 반영)
                       </div>
                     </div>
                     <button
@@ -1105,6 +1121,146 @@ export default function App() {
                         </label>
                       ))}
                     </div>
+                  </div>
+
+                  {/* Collapsible 4.2 Steering 8 Fields */}
+                  <div className="border border-[#e2e8f0] rounded-xl overflow-hidden bg-[#f8fafc]">
+                    <button
+                      type="button"
+                      onClick={() => setShowTab1SteeringFields((prev) => !prev)}
+                      className="w-full px-4 py-2.5 flex items-center justify-between text-xs font-bold text-[#1e3a8a] hover:bg-[#eff6ff] transition-colors cursor-pointer"
+                    >
+                      <span className="inline-flex items-center gap-1.5">
+                        <Sprout className="w-3.5 h-3.5 text-[#2563eb]" />
+                        🌱 4.2 생육 조향 실측 지표 (8종 · 기본값 자동 적용)
+                      </span>
+                      <ChevronDown
+                        className={`w-4 h-4 transition-transform ${showTab1SteeringFields ? 'rotate-180' : ''}`}
+                      />
+                    </button>
+                    {showTab1SteeringFields && (
+                      <div className="p-4 border-t border-[#e2e8f0] bg-white grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+                        <label className="block space-y-1">
+                          <span className="text-xs font-semibold text-[#475569]">
+                            일일 증산량 transpiration_daily (L/m²/d)
+                          </span>
+                          <input
+                            type="number"
+                            step={0.1}
+                            value={formState.transpiration_daily}
+                            onChange={(e) =>
+                              setFormState({ ...formState, transpiration_daily: Number(e.target.value) })
+                            }
+                            className="w-full px-3 py-2 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-sm font-mono-num focus:outline-none focus:ring-2 focus:ring-[#2563eb]"
+                          />
+                        </label>
+                        <label className="block space-y-1">
+                          <span className="text-xs font-semibold text-[#475569]">
+                            야간 드라이백 night_dryback_pct (%)
+                          </span>
+                          <input
+                            type="number"
+                            step={0.5}
+                            value={formState.night_dryback_pct}
+                            onChange={(e) =>
+                              setFormState({ ...formState, night_dryback_pct: Number(e.target.value) })
+                            }
+                            className="w-full px-3 py-2 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-sm font-mono-num focus:outline-none focus:ring-2 focus:ring-[#2563eb]"
+                          />
+                        </label>
+                        <label className="block space-y-1">
+                          <span className="text-xs font-semibold text-[#475569]">
+                            개화화방 거리 truss_dist_cm (cm)
+                          </span>
+                          <input
+                            type="number"
+                            step={0.5}
+                            value={formState.truss_dist_cm}
+                            onChange={(e) =>
+                              setFormState({ ...formState, truss_dist_cm: Number(e.target.value) })
+                            }
+                            className="w-full px-3 py-2 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-sm font-mono-num focus:outline-none focus:ring-2 focus:ring-[#2563eb]"
+                          />
+                        </label>
+                        <label className="block space-y-1">
+                          <span className="text-xs font-semibold text-[#475569]">
+                            상부 엽자세 leaf_posture_code
+                          </span>
+                          <select
+                            value={formState.leaf_posture_code}
+                            onChange={(e) =>
+                              setFormState({ ...formState, leaf_posture_code: Number(e.target.value) })
+                            }
+                            className="w-full px-3 py-2 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-[#2563eb]"
+                          >
+                            <option value={0}>STANDBY/O(수평 · 0)</option>
+                            <option value={-1}>UP(상향 · -1)</option>
+                            <option value={1}>DOWN(하향 · +1)</option>
+                          </select>
+                        </label>
+                        <label className="block space-y-1">
+                          <span className="text-xs font-semibold text-[#475569]">엽색 SPAD (leaf_spad)</span>
+                          <input
+                            type="number"
+                            step={0.5}
+                            value={formState.leaf_spad}
+                            onChange={(e) =>
+                              setFormState({ ...formState, leaf_spad: Number(e.target.value) })
+                            }
+                            className="w-full px-3 py-2 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-sm font-mono-num focus:outline-none focus:ring-2 focus:ring-[#2563eb]"
+                          />
+                        </label>
+                        <label className="block space-y-1">
+                          <span className="text-xs font-semibold text-[#475569]">
+                            일일 순광합성 적산 cum_pn_daily
+                          </span>
+                          <input
+                            type="number"
+                            step={0.5}
+                            value={formState.cum_pn_daily}
+                            onChange={(e) =>
+                              setFormState({ ...formState, cum_pn_daily: Number(e.target.value) })
+                            }
+                            className="w-full px-3 py-2 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-sm font-mono-num focus:outline-none focus:ring-2 focus:ring-[#2563eb]"
+                          />
+                        </label>
+                        <label className="block space-y-1">
+                          <span className="text-xs font-semibold text-[#475569]">
+                            일일 질소 공급량 n_supply_daily
+                          </span>
+                          <input
+                            type="number"
+                            step={0.5}
+                            value={formState.n_supply_daily}
+                            onChange={(e) =>
+                              setFormState({ ...formState, n_supply_daily: Number(e.target.value) })
+                            }
+                            className="w-full px-3 py-2 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-sm font-mono-num focus:outline-none focus:ring-2 focus:ring-[#2563eb]"
+                          />
+                        </label>
+                        <label className="block space-y-1">
+                          <span className="text-xs font-semibold text-[#475569]">
+                            이전 조향 단계 current_stage
+                          </span>
+                          <select
+                            value={formState.current_stage}
+                            onChange={(e) =>
+                              setFormState({
+                                ...formState,
+                                current_stage: normalizeSteeringStage(e.target.value),
+                              })
+                            }
+                            className="w-full px-3 py-2 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-[#2563eb]"
+                          >
+                            {(['STANDBY', 'VEG_1', 'VEG_2', 'GEN_1', 'GEN_2'] as const).map((stg) => (
+                              <option key={stg} value={stg}>
+                                {stg}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      </div>
+                    )}
                   </div>
 
                   <button
@@ -1306,6 +1462,7 @@ export default function App() {
                     </code>
                     <code className="font-mono-num">vpd_mean={steerBaseRow.vpd_mean.toFixed(2)} kPa</code>
                     <code className="font-mono-num">vwc={steerBaseRow.vwc.toFixed(1)}%</code>
+                    <code className="font-mono-num">cwsi={steerBaseRow.cwsi.toFixed(2)}</code>
                     <code className="font-mono-num">stem_diameter={steerBaseRow.stem_diameter.toFixed(2)} mm</code>
                     <code className="font-mono-num">fruit_load={steerBaseRow.fruit_load.toFixed(1)}</code>
                     <code className="font-mono-num">cum_pn_8w={steerBaseRow.cum_pn_8w.toFixed(1)}</code>
@@ -1313,125 +1470,262 @@ export default function App() {
                   </div>
                 )}
 
-                {/* 3-Column Inputs for GBI & C/N & EC/Screen */}
+                {/* Slider simulation guidance & Reset to DB button */}
+                <div className="flex flex-wrap items-center justify-between gap-2 bg-[#eff6ff] border border-[#bfdbfe] rounded-xl px-3.5 py-2">
+                  <span className="text-xs text-[#1e3a8a] font-medium">
+                    DB 저장 실측값을 기본으로 불러오며, 아래 슬라이더를 움직여 GBI·조향 단계·5대 레버 처방을 실시간으로 시뮬레이션할 수 있습니다.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (steerBaseRow) {
+                        loadSteeringInputsFromRow(steerBaseRow);
+                        setTab2Message(null);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-white hover:bg-[#dbeafe] text-[#1d4ed8] border border-[#bfdbfe] transition-colors shrink-0"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    DB 실측값으로 초기화
+                  </button>
+                </div>
+
+                {/* 3-Column Sliders + Inputs for GBI & C/N & EC/Screen */}
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-                  <div className="space-y-2.5">
+                  <div className="space-y-3">
                     <div className="bg-[#eff6ff] text-[#0f172a] px-3 py-2 rounded-lg text-xs font-bold">
-                      GBI 형태 지표 (가중치 0.50)
+                      GBI 형태 지표 (가중치 0.50 · 슬라이더)
                     </div>
-                    <label className="block space-y-1">
-                      <span className="text-xs font-semibold text-[#475569]">줄기 직경 stem_diameter (mm · 30%)</span>
-                      <input
-                        type="number"
-                        step={0.1}
-                        value={steerInputs.stem_diameter}
-                        onChange={(e) => setSteerInputs({ ...steerInputs, stem_diameter: Number(e.target.value) })}
-                        className="w-full px-3 py-1.5 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-sm font-mono-num"
-                      />
-                    </label>
-                    <label className="block space-y-1">
-                      <span className="text-xs font-semibold text-[#475569]">개화화방 거리 truss_dist_cm (cm · 10%)</span>
-                      <input
-                        type="number"
-                        step={0.5}
-                        value={steerInputs.truss_dist_cm}
-                        onChange={(e) => setSteerInputs({ ...steerInputs, truss_dist_cm: Number(e.target.value) })}
-                        className="w-full px-3 py-1.5 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-sm font-mono-num"
-                      />
-                    </label>
+                    {(
+                      [
+                        {
+                          key: 'stem_diameter' as const,
+                          label: '줄기 직경 stem_diameter (mm · 30%)',
+                          min: 6.0,
+                          max: 18.0,
+                          step: 0.1,
+                        },
+                        {
+                          key: 'truss_dist_cm' as const,
+                          label: '개화화방 거리 truss_dist_cm (cm · 10% 연계)',
+                          min: 8.0,
+                          max: 30.0,
+                          step: 0.5,
+                        },
+                      ] as const
+                    ).map((s) => (
+                      <div key={s.key} className="space-y-1">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-semibold text-[#475569]">{s.label}</span>
+                          <input
+                            type="number"
+                            min={s.min}
+                            max={s.max}
+                            step={s.step}
+                            value={steerInputs[s.key]}
+                            onChange={(e) =>
+                              setSteerInputs({ ...steerInputs, [s.key]: Number(e.target.value) })
+                            }
+                            className="w-20 px-2 py-0.5 rounded border border-[#cbd5e1] bg-[#f8fafc] text-right font-mono-num font-bold text-[#1d4ed8]"
+                          />
+                        </div>
+                        <input
+                          type="range"
+                          min={s.min}
+                          max={s.max}
+                          step={s.step}
+                          value={Math.min(s.max, Math.max(s.min, steerInputs[s.key]))}
+                          onChange={(e) =>
+                            setSteerInputs({ ...steerInputs, [s.key]: Number(e.target.value) })
+                          }
+                          className="w-full accent-[#2563eb] cursor-pointer"
+                        />
+                      </div>
+                    ))}
                     <label className="block space-y-1">
                       <span className="text-xs font-semibold text-[#475569]">상부 엽자세 leaf_posture_code</span>
                       <select
                         value={steerInputs.leaf_posture_code}
-                        onChange={(e) => setSteerInputs({ ...steerInputs, leaf_posture_code: Number(e.target.value) })}
+                        onChange={(e) =>
+                          setSteerInputs({ ...steerInputs, leaf_posture_code: Number(e.target.value) })
+                        }
                         className="w-full px-3 py-1.5 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-sm font-semibold"
                       >
-                        <option value={-1}>-1 (직립/생식)</option>
-                        <option value={0}>0 (수평/균형)</option>
-                        <option value={1}>+1 (처짐/영양과다)</option>
+                        <option value={0}>STANDBY/O(수평 · 0)</option>
+                        <option value={-1}>UP(상향 · -1/생식)</option>
+                        <option value={1}>DOWN(하향 · +1/영양)</option>
                       </select>
                     </label>
-                    <label className="block space-y-1">
-                      <span className="text-xs font-semibold text-[#475569]">엽색 지수 leaf_spad (SPAD · 10%)</span>
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-semibold text-[#475569]">엽색 지수 leaf_spad (SPAD · 10%)</span>
+                        <input
+                          type="number"
+                          min={25}
+                          max={65}
+                          step={0.5}
+                          value={steerInputs.leaf_spad}
+                          onChange={(e) =>
+                            setSteerInputs({ ...steerInputs, leaf_spad: Number(e.target.value) })
+                          }
+                          className="w-20 px-2 py-0.5 rounded border border-[#cbd5e1] bg-[#f8fafc] text-right font-mono-num font-bold text-[#1d4ed8]"
+                        />
+                      </div>
                       <input
-                        type="number"
+                        type="range"
+                        min={25}
+                        max={65}
                         step={0.5}
-                        value={steerInputs.leaf_spad}
-                        onChange={(e) => setSteerInputs({ ...steerInputs, leaf_spad: Number(e.target.value) })}
-                        className="w-full px-3 py-1.5 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-sm font-mono-num"
+                        value={Math.min(65, Math.max(25, steerInputs.leaf_spad))}
+                        onChange={(e) =>
+                          setSteerInputs({ ...steerInputs, leaf_spad: Number(e.target.value) })
+                        }
+                        className="w-full accent-[#2563eb] cursor-pointer"
                       />
-                    </label>
+                    </div>
                   </div>
 
-                  <div className="space-y-2.5">
+                  <div className="space-y-3">
                     <div className="bg-[#eff6ff] text-[#0f172a] px-3 py-2 rounded-lg text-xs font-bold">
-                      GBI 대사 지표 (가중치 0.50)
+                      GBI 대사 · 보호 지표 (가중치 0.50 · 슬라이더)
                     </div>
-                    <label className="block space-y-1">
-                      <span className="text-xs font-semibold text-[#475569]">일일 증산량 transpiration_daily (L/m²/d · 25%)</span>
-                      <input
-                        type="number"
-                        step={0.1}
-                        value={steerInputs.transpiration_daily}
-                        onChange={(e) => setSteerInputs({ ...steerInputs, transpiration_daily: Number(e.target.value) })}
-                        className="w-full px-3 py-1.5 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-sm font-mono-num"
-                      />
-                    </label>
-                    <label className="block space-y-1">
-                      <span className="text-xs font-semibold text-[#475569]">야간 드라이백 night_dryback_pct (% · 25%)</span>
-                      <input
-                        type="number"
-                        step={0.5}
-                        value={steerInputs.night_dryback_pct}
-                        onChange={(e) => setSteerInputs({ ...steerInputs, night_dryback_pct: Number(e.target.value) })}
-                        className="w-full px-3 py-1.5 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-sm font-mono-num"
-                      />
-                    </label>
-                    <label className="block space-y-1">
-                      <span className="text-xs font-semibold text-[#475569]">현재 슬래브 VWC (%)</span>
-                      <input
-                        type="number"
-                        step={0.5}
-                        value={steerInputs.vwc}
-                        onChange={(e) => setSteerInputs({ ...steerInputs, vwc: Number(e.target.value) })}
-                        className="w-full px-3 py-1.5 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-sm font-mono-num"
-                      />
-                    </label>
-                    <label className="block space-y-1">
-                      <span className="text-xs font-semibold text-[#475569]">T/R 균형 지수 tr_index (안전 인터락)</span>
-                      <input
-                        type="number"
-                        step={0.05}
-                        value={steerInputs.tr_index}
-                        onChange={(e) => setSteerInputs({ ...steerInputs, tr_index: Number(e.target.value) })}
-                        className="w-full px-3 py-1.5 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-sm font-mono-num"
-                      />
-                    </label>
+                    {(
+                      [
+                        {
+                          key: 'transpiration_daily' as const,
+                          label: '일일 증산량 transpiration_daily (L/m²/d · 25%)',
+                          min: 0.5,
+                          max: 8.0,
+                          step: 0.1,
+                        },
+                        {
+                          key: 'night_dryback_pct' as const,
+                          label: '야간 드라이백 night_dryback_pct (% · 25%)',
+                          min: 2.0,
+                          max: 25.0,
+                          step: 0.5,
+                        },
+                        {
+                          key: 'vwc' as const,
+                          label: '현재 슬래브 VWC (%)',
+                          min: 35.0,
+                          max: 80.0,
+                          step: 0.5,
+                        },
+                        {
+                          key: 'tr_index' as const,
+                          label: 'T/R 균형 지수 tr_index (보호 기준)',
+                          min: 1.0,
+                          max: 4.5,
+                          step: 0.05,
+                        },
+                        {
+                          key: 'cwsi' as const,
+                          label: '수분 스트레스 지수 cwsi (보호 기준)',
+                          min: 0.0,
+                          max: 1.0,
+                          step: 0.01,
+                        },
+                      ] as const
+                    ).map((s) => (
+                      <div key={s.key} className="space-y-1">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-semibold text-[#475569]">{s.label}</span>
+                          <input
+                            type="number"
+                            min={s.min}
+                            max={s.max}
+                            step={s.step}
+                            value={steerInputs[s.key]}
+                            onChange={(e) =>
+                              setSteerInputs({ ...steerInputs, [s.key]: Number(e.target.value) })
+                            }
+                            className="w-20 px-2 py-0.5 rounded border border-[#cbd5e1] bg-[#f8fafc] text-right font-mono-num font-bold text-[#1d4ed8]"
+                          />
+                        </div>
+                        <input
+                          type="range"
+                          min={s.min}
+                          max={s.max}
+                          step={s.step}
+                          value={Math.min(s.max, Math.max(s.min, steerInputs[s.key]))}
+                          onChange={(e) =>
+                            setSteerInputs({ ...steerInputs, [s.key]: Number(e.target.value) })
+                          }
+                          className="w-full accent-[#2563eb] cursor-pointer"
+                        />
+                      </div>
+                    ))}
                   </div>
 
-                  <div className="space-y-2.5">
+                  <div className="space-y-3">
                     <div className="bg-[#eff6ff] text-[#0f172a] px-3 py-2 rounded-lg text-xs font-bold">
-                      C/N율 · EC · 스크린 현재값
+                      C/N율 · 이전 단계 · EC · 스크린
                     </div>
+                    {(
+                      [
+                        {
+                          key: 'cum_pn_daily' as const,
+                          label: '일일 순광합성 적산 cum_pn_daily',
+                          min: 5.0,
+                          max: 40.0,
+                          step: 0.5,
+                        },
+                        {
+                          key: 'n_supply_daily' as const,
+                          label: '일일 질소 공급량 n_supply_daily',
+                          min: 5.0,
+                          max: 40.0,
+                          step: 0.5,
+                        },
+                      ] as const
+                    ).map((s) => (
+                      <div key={s.key} className="space-y-1">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-semibold text-[#475569]">{s.label}</span>
+                          <input
+                            type="number"
+                            min={s.min}
+                            max={s.max}
+                            step={s.step}
+                            value={steerInputs[s.key]}
+                            onChange={(e) =>
+                              setSteerInputs({ ...steerInputs, [s.key]: Number(e.target.value) })
+                            }
+                            className="w-20 px-2 py-0.5 rounded border border-[#cbd5e1] bg-[#f8fafc] text-right font-mono-num font-bold text-[#1d4ed8]"
+                          />
+                        </div>
+                        <input
+                          type="range"
+                          min={s.min}
+                          max={s.max}
+                          step={s.step}
+                          value={Math.min(s.max, Math.max(s.min, steerInputs[s.key]))}
+                          onChange={(e) =>
+                            setSteerInputs({ ...steerInputs, [s.key]: Number(e.target.value) })
+                          }
+                          className="w-full accent-[#2563eb] cursor-pointer"
+                        />
+                      </div>
+                    ))}
                     <label className="block space-y-1">
-                      <span className="text-xs font-semibold text-[#475569]">일일 순광합성 적산 cum_pn_daily</span>
-                      <input
-                        type="number"
-                        step={0.5}
-                        value={steerInputs.cum_pn_daily}
-                        onChange={(e) => setSteerInputs({ ...steerInputs, cum_pn_daily: Number(e.target.value) })}
-                        className="w-full px-3 py-1.5 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-sm font-mono-num"
-                      />
-                    </label>
-                    <label className="block space-y-1">
-                      <span className="text-xs font-semibold text-[#475569]">일일 질소 공급량 n_supply_daily</span>
-                      <input
-                        type="number"
-                        step={0.5}
-                        value={steerInputs.n_supply_daily}
-                        onChange={(e) => setSteerInputs({ ...steerInputs, n_supply_daily: Number(e.target.value) })}
-                        className="w-full px-3 py-1.5 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-sm font-mono-num"
-                      />
+                      <span className="text-xs font-semibold text-[#475569]">이전 조향 단계 current_stage</span>
+                      <select
+                        value={steerInputs.current_stage}
+                        onChange={(e) =>
+                          setSteerInputs({
+                            ...steerInputs,
+                            current_stage: normalizeSteeringStage(e.target.value),
+                          })
+                        }
+                        className="w-full px-3 py-1.5 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-sm font-semibold"
+                      >
+                        {(['STANDBY', 'VEG_1', 'VEG_2', 'GEN_1', 'GEN_2'] as const).map((stg) => (
+                          <option key={stg} value={stg}>
+                            {stg}
+                          </option>
+                        ))}
+                      </select>
                     </label>
                     <div className="grid grid-cols-2 gap-2.5">
                       <label className="block space-y-1">
@@ -1523,7 +1817,11 @@ export default function App() {
                               {stInfo.label}
                             </span>
                           </div>
-                          <div className="text-xs font-semibold text-[#0f172a] mt-2">
+                          <div className="text-xs text-[#475569] mt-1.5">
+                            단계 전이: <code className="font-mono-num font-bold text-[#0f172a]">{steerInputs.current_stage}</code> →{' '}
+                            <code className="font-mono-num font-bold text-[#1d4ed8]">{steerResult.steering_stage}</code>
+                          </div>
+                          <div className="text-xs font-semibold text-[#0f172a] mt-1.5">
                             진단 소견: {steerResult.tendency_label}
                           </div>
                         </div>
@@ -1691,6 +1989,7 @@ export default function App() {
                         zone_id: steerZone,
                         week_no: currentSteerWeek,
                         timestamp: new Date().toISOString().slice(0, 19),
+                        current_stage: steerInputs.current_stage,
                         steering_stage: steerResult.steering_stage,
                         steering_active: steerResult.steering_active,
                         steering_gain: steerResult.steering_gain,
@@ -1749,7 +2048,12 @@ export default function App() {
 
                 <p className="text-sm text-[#475569] leading-relaxed">
                   스마트팜 센서 및 생육 측정 원천 데이터가 담긴 CSV 파일을 업로드하면,{' '}
-                  <strong className="text-[#0f172a]">마스터 변수코드 정규화 및 4.8.1절 공식</strong>에 따른 파생 변수와 스윙 지수가 자동으로 연산되어 통합 DB에 반영됩니다.
+                  <strong className="text-[#0f172a]">마스터 변수코드 정규화 및 4.8.1절 공식</strong>과{' '}
+                  <strong className="text-[#0f172a]">4.2 생육 조향 실측 8종</strong>(
+                  <code className="font-mono-num text-xs">
+                    transpiration_daily, night_dryback_pct, truss_dist_cm, leaf_posture_code, leaf_spad, cum_pn_daily, n_supply_daily, current_stage
+                  </code>{' '}
+                  — 누락 시 파생 공식·기본값 자동 보완)이 일괄 연산되어 통합 DB에 반영됩니다.
                 </p>
 
                 <div className="border-2 border-dashed border-[#93c5fd] bg-[#f8fafc] rounded-2xl p-6 flex flex-col sm:flex-row items-center justify-between gap-4">
@@ -1760,7 +2064,7 @@ export default function App() {
                         {uploadedFileName ? uploadedFileName : '원천 데이터 CSV 파일을 선택하세요'}
                       </div>
                       <div className="text-xs text-[#475569]">
-                        필수 컬럼: zone_id, week_no, dli_daily, t_mean, vpd_mean, fruit_load, y_actual, y_target 등
+                        필수: zone_id, week_no, dli_daily, t_mean, vpd_mean, fruit_load, y_actual, y_target / 선택(4.2 조향 8종): transpiration_daily, night_dryback_pct, truss_dist_cm, leaf_posture_code, leaf_spad, cum_pn_daily, n_supply_daily, current_stage
                       </div>
                     </div>
                   </div>
@@ -1780,9 +2084,19 @@ export default function App() {
                 </div>
 
                 {tab3Message && (
-                  <div className="bg-[#eff6ff] border border-[#bfdbfe] rounded-xl px-4 py-3 text-sm font-semibold text-[#1e3a8a] flex items-center gap-2">
-                    <CheckCircle2 className="w-4 h-4 shrink-0" />
-                    <span>{tab3Message}</span>
+                  <div className="bg-[#eff6ff] border border-[#bfdbfe] rounded-xl px-4 py-3 text-sm font-semibold text-[#1e3a8a] flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2">
+                      <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      <span>{tab3Message}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('tab2')}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold bg-[#2563eb] hover:bg-[#1d4ed8] text-white transition-colors whitespace-nowrap shrink-0"
+                    >
+                      <span>Tab 2 생육 조향으로 이동</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
                   </div>
                 )}
 
@@ -1817,6 +2131,20 @@ export default function App() {
                       </table>
                     </div>
 
+                    <div
+                      className={`rounded-xl px-4 py-2.5 border text-xs font-medium flex items-center gap-2 ${
+                        !tab3Computed
+                          ? 'bg-[#fffbeb] border-[#fde68a] text-[#92400e]'
+                          : 'bg-[#eff6ff] border-[#bfdbfe] text-[#1e3a8a]'
+                      }`}
+                    >
+                      <AlertTriangle className="w-4 h-4 shrink-0" />
+                      <span>
+                        {!tab3Computed && <strong>[현재 DB 반영 대기 중] </strong>}
+                        ※ 아래 <strong>'4.8.1절 공식 적용 및 자동 연산 실행'</strong> 버튼을 눌러야 통합 DB에 저장되고 Tab 2 생육 조향에 반영됩니다.
+                      </span>
+                    </div>
+
                     <button
                       type="button"
                       onClick={handleExecuteBatchCalc}
@@ -1836,7 +2164,7 @@ export default function App() {
                           기본: 원천 입력
                         </span>
                         <span className="px-2 py-0.5 rounded-full bg-[#eff6ff] text-[#1d4ed8] border border-[#bfdbfe]">
-                          파란색: 4.8.1절 자동 연산 데이터
+                          파란색: 4.8.1절 &amp; 4.2 조향 자동 연산 데이터
                         </span>
                       </div>
                     </div>
@@ -1855,6 +2183,8 @@ export default function App() {
                               { key: 'tr_index', derived: true },
                               { key: 'y_actual', derived: false },
                               { key: 'swing_index', derived: true },
+                              { key: 'gbi_score', derived: true },
+                              { key: 'steering_stage', derived: true },
                             ].map((col) => (
                               <th
                                 key={col.key}
@@ -1889,6 +2219,12 @@ export default function App() {
                               <td className="px-3 py-2">{r.y_actual}</td>
                               <td className="px-3 py-2 bg-[#eff6ff] text-[#1d4ed8] font-bold">
                                 {r.swing_index === null ? '-' : `${r.swing_index.toFixed(2)}%`}
+                              </td>
+                              <td className="px-3 py-2 bg-[#eff6ff] text-[#1d4ed8] font-semibold">
+                                {r.gbi_score === null ? '-' : `${r.gbi_score >= 0 ? '+' : ''}${r.gbi_score.toFixed(3)}`}
+                              </td>
+                              <td className="px-3 py-2 bg-[#eff6ff] text-[#1d4ed8] font-bold">
+                                {r.steering_stage ?? '-'}
                               </td>
                             </tr>
                           ))}
