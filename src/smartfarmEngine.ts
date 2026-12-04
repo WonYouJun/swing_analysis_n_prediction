@@ -162,6 +162,12 @@ function clip(val: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, val));
 }
 
+function toFiniteNumber(val: unknown, fallback: number): number {
+  if (val === null || val === undefined || val === '') return fallback;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : fallback;
+}
+
 /**
  * Exact 4.8.1절 파생 변수 자동 연산 로직 (input_app.py 동일 공식)
  */
@@ -169,58 +175,68 @@ export function calculateDerivedVariables(rows: Partial<SmartFarmRow>[]): SmartF
   const grouped = new Map<string, SmartFarmRow[]>();
 
   const normalized: SmartFarmRow[] = rows.map((r) => {
-    const dli = Number(r.dli_daily ?? 25);
-    const tMean = Number(r.t_mean ?? 20);
-    const tDay = Number(r.t_day ?? tMean + 3);
-    const tNight = Number(r.t_night ?? tMean - 3);
-    const rhMean = Number(r.rh_mean ?? 75);
+    const dli = toFiniteNumber(r.dli_daily, 25);
+    const tMean = toFiniteNumber(r.t_mean, 20);
+    const tDay = toFiniteNumber(r.t_day, tMean + 3);
+    const tNight = toFiniteNumber(r.t_night, tMean - 3);
+    const rhMean = toFiniteNumber(r.rh_mean, 75);
+    const rawZone = String(r.zone_id ?? 'Zone_A').trim();
     return {
-      zone_id: String(r.zone_id ?? 'Zone_A'),
-      week_no: Number(r.week_no ?? 1),
+      zone_id: rawZone && rawZone !== 'nan' && rawZone !== 'undefined' ? rawZone : 'Zone_A',
+      week_no: Math.round(toFiniteNumber(r.week_no, 1)),
       dli_daily: dli,
       t_mean: tMean,
       t_day: tDay,
       t_night: tNight,
-      dif_temp: Number((r.dif_temp ?? tDay - tNight).toFixed(2)),
-      vpd_mean: Number(r.vpd_mean ?? 1.3),
-      vpd_max: Number(r.vpd_max ?? 1.8),
-      rtr: r.rtr !== undefined ? Number(r.rtr) : (dli * 10) / Math.max(tMean, 1),
+      dif_temp: Number(toFiniteNumber(r.dif_temp, tDay - tNight).toFixed(2)),
+      vpd_mean: toFiniteNumber(r.vpd_mean, 1.3),
+      vpd_max: toFiniteNumber(r.vpd_max, 1.8),
+      rtr: toFiniteNumber(r.rtr, (dli * 10) / Math.max(tMean, 1)),
       rh_mean: rhMean,
-      dew_point: r.dew_point !== undefined ? Number(r.dew_point) : tMean - (100 - rhMean) / 5,
+      dew_point: toFiniteNumber(r.dew_point, tMean - (100 - rhMean) / 5),
       cum_pn_8w: 0,
-      fruit_load: Number(r.fruit_load ?? 70),
-      t_leaf: Number(r.t_leaf ?? tMean - 1),
-      cwsi: Number(r.cwsi ?? 0.2),
-      stem_diameter: Number(r.stem_diameter ?? 11.0),
-      stem_shrinkage: Number(r.stem_shrinkage ?? 0.4),
-      vwc: Number(r.vwc ?? 60),
-      drainage_rate: Number(r.drainage_rate ?? 30),
+      fruit_load: toFiniteNumber(r.fruit_load, 70),
+      t_leaf: toFiniteNumber(r.t_leaf, tMean - 1),
+      cwsi: toFiniteNumber(r.cwsi, 0.2),
+      stem_diameter: toFiniteNumber(r.stem_diameter, 11.0),
+      stem_shrinkage: toFiniteNumber(r.stem_shrinkage, 0.4),
+      vwc: toFiniteNumber(r.vwc, 60),
+      drainage_rate: toFiniteNumber(r.drainage_rate, 30),
       fli: 0,
       tr_index: 0,
       gdd_8w: 0,
       lagged_dli_7w: 0,
       lagged_temp_7w: 0,
       w_avg: 0,
-      y_actual: Number(r.y_actual ?? 3.5),
-      y_target: Number(r.y_target ?? 3.0),
+      y_actual: toFiniteNumber(r.y_actual, 3.5),
+      y_target: toFiniteNumber(r.y_target, 3.0),
       yield_swing_delta: 0,
       ma_3week: null,
       swing_index: null,
       grade_distribution: 0,
       brix_variance: 0,
       x1_cum_dli_8w: 0,
-      cum_pn_daily: r.cum_pn_daily ?? null,
-      n_supply_daily: r.n_supply_daily ?? null,
-      cn_ratio: r.cn_ratio ?? null,
-      truss_dist_cm: r.truss_dist_cm ?? null,
-      leaf_posture_code: r.leaf_posture_code ?? null,
-      leaf_spad: r.leaf_spad ?? null,
-      transpiration_daily: r.transpiration_daily ?? null,
-      night_dryback_pct: r.night_dryback_pct ?? null,
-      feed_ec: r.feed_ec ?? null,
-      drain_ec: r.drain_ec ?? null,
-      screen1_pct: r.screen1_pct ?? null,
-      screen2_pct: r.screen2_pct ?? null,
+      cum_pn_daily: r.cum_pn_daily !== undefined && r.cum_pn_daily !== null ? toFiniteNumber(r.cum_pn_daily, 20) : null,
+      n_supply_daily: r.n_supply_daily !== undefined && r.n_supply_daily !== null ? toFiniteNumber(r.n_supply_daily, 20) : null,
+      cn_ratio: r.cn_ratio !== undefined && r.cn_ratio !== null ? toFiniteNumber(r.cn_ratio, 1.0) : null,
+      truss_dist_cm: r.truss_dist_cm !== undefined && r.truss_dist_cm !== null ? toFiniteNumber(r.truss_dist_cm, 18.0) : null,
+      leaf_posture_code:
+        r.leaf_posture_code !== undefined && r.leaf_posture_code !== null
+          ? normalizeLeafPostureCode(r.leaf_posture_code)
+          : null,
+      leaf_spad: r.leaf_spad !== undefined && r.leaf_spad !== null ? toFiniteNumber(r.leaf_spad, 46.0) : null,
+      transpiration_daily:
+        r.transpiration_daily !== undefined && r.transpiration_daily !== null
+          ? toFiniteNumber(r.transpiration_daily, 3.6)
+          : null,
+      night_dryback_pct:
+        r.night_dryback_pct !== undefined && r.night_dryback_pct !== null
+          ? toFiniteNumber(r.night_dryback_pct, 12.0)
+          : null,
+      feed_ec: r.feed_ec !== undefined && r.feed_ec !== null ? toFiniteNumber(r.feed_ec, 2.6) : null,
+      drain_ec: r.drain_ec !== undefined && r.drain_ec !== null ? toFiniteNumber(r.drain_ec, 3.4) : null,
+      screen1_pct: r.screen1_pct !== undefined && r.screen1_pct !== null ? toFiniteNumber(r.screen1_pct, 15) : null,
+      screen2_pct: r.screen2_pct !== undefined && r.screen2_pct !== null ? toFiniteNumber(r.screen2_pct, 10) : null,
       gbi_stem_score: r.gbi_stem_score ?? null,
       gbi_truss_leaf_score: r.gbi_truss_leaf_score ?? null,
       gbi_spad_score: r.gbi_spad_score ?? null,
@@ -228,11 +244,14 @@ export function calculateDerivedVariables(rows: Partial<SmartFarmRow>[]): SmartF
       gbi_dryback_score: r.gbi_dryback_score ?? null,
       gbi_score: r.gbi_score ?? null,
       current_stage: r.current_stage !== undefined && r.current_stage !== null ? normalizeSteeringStage(r.current_stage) : null,
-      steering_stage: r.steering_stage ?? null,
+      steering_stage:
+        r.steering_stage !== undefined && r.steering_stage !== null && String(r.steering_stage).trim() !== ''
+          ? normalizeSteeringStage(r.steering_stage)
+          : null,
       steering_active: r.steering_active ?? null,
       steering_gain: r.steering_gain ?? null,
-      steering_guardrail: r.steering_guardrail ?? null,
-      steering_updated_at: r.steering_updated_at ?? null,
+      steering_guardrail: r.steering_guardrail !== undefined && r.steering_guardrail !== null ? String(r.steering_guardrail) : null,
+      steering_updated_at: r.steering_updated_at !== undefined && r.steering_updated_at !== null ? String(r.steering_updated_at) : null,
     };
   });
 
@@ -868,26 +887,26 @@ export function applyBatchCropSteering(
     const refStem = getBenchmarkValue(row.zone_id, row.week_no, 'stem_diameter');
     const sRes = computeCropSteering(
       {
-        stem_diameter: row.stem_diameter,
-        ref_stem_diameter: refStem,
-        truss_dist_cm: row.truss_dist_cm ?? 18.0,
+        stem_diameter: toFiniteNumber(row.stem_diameter, 11.0),
+        ref_stem_diameter: toFiniteNumber(refStem, 11.0),
+        truss_dist_cm: toFiniteNumber(row.truss_dist_cm, 18.0),
         leaf_posture_code: normalizeLeafPostureCode(row.leaf_posture_code),
-        leaf_spad: row.leaf_spad ?? 46.0,
-        transpiration_daily: row.transpiration_daily ?? 3.6,
-        night_dryback_pct: row.night_dryback_pct ?? 12.0,
-        cum_pn_daily: row.cum_pn_daily ?? Math.max(8.0, row.cum_pn_8w / 56.0),
-        n_supply_daily: row.n_supply_daily ?? 20.0,
-        tr_index: row.tr_index,
-        cwsi: row.cwsi,
-        vwc: row.vwc,
-        t_mean: row.t_mean,
-        t_day: row.t_day,
-        t_night: row.t_night,
-        dli_daily: row.dli_daily,
-        feed_ec: row.feed_ec ?? 2.6,
-        drain_ec: row.drain_ec ?? 3.4,
-        screen1_pct: row.screen1_pct ?? 15,
-        screen2_pct: row.screen2_pct ?? 10,
+        leaf_spad: toFiniteNumber(row.leaf_spad, 46.0),
+        transpiration_daily: toFiniteNumber(row.transpiration_daily, 3.6),
+        night_dryback_pct: toFiniteNumber(row.night_dryback_pct, 12.0),
+        cum_pn_daily: toFiniteNumber(row.cum_pn_daily, Math.max(8.0, toFiniteNumber(row.cum_pn_8w, 1120) / 56.0)),
+        n_supply_daily: toFiniteNumber(row.n_supply_daily, 20.0),
+        tr_index: toFiniteNumber(row.tr_index, 1.0),
+        cwsi: toFiniteNumber(row.cwsi, 0.2),
+        vwc: toFiniteNumber(row.vwc, 60.0),
+        t_mean: toFiniteNumber(row.t_mean, 20.0),
+        t_day: toFiniteNumber(row.t_day, 23.0),
+        t_night: toFiniteNumber(row.t_night, 17.0),
+        dli_daily: toFiniteNumber(row.dli_daily, 25.0),
+        feed_ec: toFiniteNumber(row.feed_ec, 2.6),
+        drain_ec: toFiniteNumber(row.drain_ec, 3.4),
+        screen1_pct: toFiniteNumber(row.screen1_pct, 15),
+        screen2_pct: toFiniteNumber(row.screen2_pct, 10),
         current_stage: normalizeSteeringStage(row.current_stage),
       },
       calib
@@ -1051,6 +1070,16 @@ const CSV_COL_ALIASES: Record<string, string> = {
   st_avg_fruit_weight: 'st_w_avg',
 };
 
+const STRING_CSV_COLS = new Set([
+  'zone_id',
+  'current_stage',
+  'steering_stage',
+  'steering_guardrail',
+  'steering_updated_at',
+  'steering_active',
+  'leaf_posture_code',
+]);
+
 export function parseCsvText(csvText: string): Record<string, string | number>[] {
   const cleaned = csvText.replace(/^\uFEFF/, '').trim();
   if (!cleaned) return [];
@@ -1071,8 +1100,12 @@ export function parseCsvText(csvText: string): Record<string, string | number>[]
     const obj: Record<string, string | number> = {};
     headers.forEach((h, idx) => {
       const raw = cols[idx] ?? '';
+      if (STRING_CSV_COLS.has(h) || raw === '') {
+        obj[h] = raw;
+        return;
+      }
       const num = Number(raw);
-      obj[h] = raw !== '' && !Number.isNaN(num) && h !== 'zone_id' ? num : raw;
+      obj[h] = Number.isFinite(num) ? num : raw;
     });
     rows.push(obj);
   }

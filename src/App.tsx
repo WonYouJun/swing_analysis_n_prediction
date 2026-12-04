@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -93,6 +93,122 @@ function buildSteeringInputsFromRow(row?: SmartFarmRow | null) {
     screen1_pct: row.screen1_pct ?? 15,
     screen2_pct: row.screen2_pct ?? 10,
   };
+}
+
+function SyncedRangeField({
+  label,
+  value,
+  min,
+  max,
+  step,
+  onChange,
+}: {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  step: number;
+  onChange: (next: number) => void;
+}) {
+  const decimals = useMemo(() => {
+    const s = String(step);
+    const idx = s.indexOf('.');
+    return idx >= 0 ? s.length - idx - 1 : 0;
+  }, [step]);
+
+  const clampAndRound = (v: number) => {
+    const clamped = Math.min(max, Math.max(min, v));
+    return Number(clamped.toFixed(decimals));
+  };
+
+  const [draft, setDraft] = useState<string>(() =>
+    Number.isFinite(value) ? String(value) : String(min)
+  );
+
+  useEffect(() => {
+    if (Number.isFinite(value)) {
+      const parsed = Number(draft);
+      if (draft === '' || !Number.isFinite(parsed) || parsed !== value) {
+        setDraft(String(value));
+      }
+    }
+  }, [value]);
+
+  const commitDraft = () => {
+    const parsed = Number(draft);
+    if (!Number.isFinite(parsed)) {
+      setDraft(String(value));
+      return;
+    }
+    const next = clampAndRound(parsed);
+    setDraft(String(next));
+    onChange(next);
+  };
+
+  return (
+    <div className="space-y-1.5">
+      <div className="flex items-center justify-between gap-2 text-xs">
+        <span className="font-semibold text-[#475569] leading-tight">{label}</span>
+        <div className="inline-flex items-center rounded-lg border border-[#cbd5e1] bg-[#f8fafc] overflow-hidden shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              const next = clampAndRound((Number.isFinite(value) ? value : min) - step);
+              setDraft(String(next));
+              onChange(next);
+            }}
+            aria-label={`${label} 감소`}
+            className="px-2 py-1 text-xs font-bold text-[#475569] hover:bg-[#eff6ff] hover:text-[#1d4ed8] border-r border-[#cbd5e1] transition-colors cursor-pointer"
+          >
+            −
+          </button>
+          <input
+            type="number"
+            min={min}
+            max={max}
+            step={step}
+            value={draft}
+            onChange={(e) => {
+              const raw = e.target.value;
+              setDraft(raw);
+              if (raw === '' || raw === '-' || raw.endsWith('.')) return;
+              const num = Number(raw);
+              if (Number.isFinite(num) && num >= min && num <= max) {
+                onChange(num);
+              }
+            }}
+            onBlur={commitDraft}
+            className="w-16 px-1.5 py-1 bg-transparent text-right text-xs font-mono-num font-bold text-[#1d4ed8] focus:outline-none"
+          />
+          <button
+            type="button"
+            onClick={() => {
+              const next = clampAndRound((Number.isFinite(value) ? value : min) + step);
+              setDraft(String(next));
+              onChange(next);
+            }}
+            aria-label={`${label} 증가`}
+            className="px-2 py-1 text-xs font-bold text-[#475569] hover:bg-[#eff6ff] hover:text-[#1d4ed8] border-l border-[#cbd5e1] transition-colors cursor-pointer"
+          >
+            +
+          </button>
+        </div>
+      </div>
+      <input
+        type="range"
+        min={min}
+        max={max}
+        step={step}
+        value={Math.min(max, Math.max(min, Number.isFinite(value) ? value : min))}
+        onChange={(e) => {
+          const next = Number(e.target.value);
+          setDraft(String(next));
+          onChange(next);
+        }}
+        className="w-full accent-[#2563eb] cursor-pointer"
+      />
+    </div>
+  );
 }
 
 export default function App() {
@@ -1016,6 +1132,9 @@ export default function App() {
                 )}
 
                 <form onSubmit={handleFormSubmit} className="space-y-6">
+                  <div className="text-xs text-[#475569] bg-[#f8fafc] border border-[#e2e8f0] rounded-xl px-3.5 py-2">
+                    각 지표의 레인지 슬라이더를 움직이거나 우측 숫자 입력·스테퍼(−/+)를 조정하면 두 값이 실시간으로 동기화됩니다.
+                  </div>
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
                     {/* Group 1 */}
                     <div className="space-y-3">
@@ -1036,29 +1155,37 @@ export default function App() {
                           ))}
                         </select>
                       </label>
+                      <label className="block space-y-1">
+                        <span className="text-xs font-semibold text-[#475569]">주차 (1~52)</span>
+                        <input
+                          type="number"
+                          step={1}
+                          min={1}
+                          max={52}
+                          value={formState.week_no}
+                          onChange={(e) =>
+                            setFormState({ ...formState, week_no: Number(e.target.value) })
+                          }
+                          className="w-full px-3 py-2 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-sm font-mono-num focus:outline-none focus:ring-2 focus:ring-[#2563eb]"
+                        />
+                      </label>
                       {(
                         [
-                          { key: 'week_no', label: '주차 (1~52)', step: 1, min: 1, max: 52 },
-                          { key: 'dli_daily', label: '일일 DLI (mol/m²/d)', step: 0.1 },
-                          { key: 't_mean', label: '24시간 평균온도 (°C)', step: 0.1 },
-                          { key: 't_day', label: '주간온도 (°C)', step: 0.1 },
-                          { key: 't_night', label: '야간온도 (°C)', step: 0.1 },
+                          { key: 'dli_daily', label: '일일 DLI (mol/m²/d)', min: 0, max: 60, step: 0.1 },
+                          { key: 't_mean', label: '24시간 평균온도 (°C)', min: 5, max: 40, step: 0.1 },
+                          { key: 't_day', label: '주간온도 (°C)', min: 5, max: 45, step: 0.1 },
+                          { key: 't_night', label: '야간온도 (°C)', min: 5, max: 35, step: 0.1 },
                         ] as const
                       ).map((field) => (
-                        <label key={field.key} className="block space-y-1">
-                          <span className="text-xs font-semibold text-[#475569]">{field.label}</span>
-                          <input
-                            type="number"
-                            step={field.step}
-                            min={'min' in field ? field.min : undefined}
-                            max={'max' in field ? field.max : undefined}
-                            value={formState[field.key]}
-                            onChange={(e) =>
-                              setFormState({ ...formState, [field.key]: Number(e.target.value) })
-                            }
-                            className="w-full px-3 py-2 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-sm font-mono-num focus:outline-none focus:ring-2 focus:ring-[#2563eb]"
-                          />
-                        </label>
+                        <SyncedRangeField
+                          key={field.key}
+                          label={field.label}
+                          min={field.min}
+                          max={field.max}
+                          step={field.step}
+                          value={formState[field.key]}
+                          onChange={(val) => setFormState({ ...formState, [field.key]: val })}
+                        />
                       ))}
                     </div>
 
@@ -1069,26 +1196,23 @@ export default function App() {
                       </div>
                       {(
                         [
-                          { key: 'vpd_mean', label: '평균 VPD (kPa)', step: 0.05 },
-                          { key: 'vpd_max', label: '최고 VPD max (kPa)', step: 0.05 },
-                          { key: 'rh_mean', label: '평균 상대습도 (%)', step: 0.5 },
-                          { key: 'fruit_load', label: '착과수 (개/m²)', step: 1 },
-                          { key: 't_leaf', label: '작물 엽온 (°C)', step: 0.1 },
-                          { key: 'cwsi', label: '수분 스트레스 지수 (CWSI)', step: 0.01 },
+                          { key: 'vpd_mean', label: '평균 VPD (kPa)', min: 0, max: 5, step: 0.05 },
+                          { key: 'vpd_max', label: '최고 VPD max (kPa)', min: 0, max: 6, step: 0.05 },
+                          { key: 'rh_mean', label: '평균 상대습도 (%)', min: 20, max: 100, step: 0.5 },
+                          { key: 'fruit_load', label: '착과수 (개/m²)', min: 0, max: 200, step: 1 },
+                          { key: 't_leaf', label: '작물 엽온 (°C)', min: 5, max: 45, step: 0.1 },
+                          { key: 'cwsi', label: '수분 스트레스 지수 (CWSI)', min: 0, max: 1, step: 0.01 },
                         ] as const
                       ).map((field) => (
-                        <label key={field.key} className="block space-y-1">
-                          <span className="text-xs font-semibold text-[#475569]">{field.label}</span>
-                          <input
-                            type="number"
-                            step={field.step}
-                            value={formState[field.key]}
-                            onChange={(e) =>
-                              setFormState({ ...formState, [field.key]: Number(e.target.value) })
-                            }
-                            className="w-full px-3 py-2 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-sm font-mono-num focus:outline-none focus:ring-2 focus:ring-[#2563eb]"
-                          />
-                        </label>
+                        <SyncedRangeField
+                          key={field.key}
+                          label={field.label}
+                          min={field.min}
+                          max={field.max}
+                          step={field.step}
+                          value={formState[field.key]}
+                          onChange={(val) => setFormState({ ...formState, [field.key]: val })}
+                        />
                       ))}
                     </div>
 
@@ -1099,26 +1223,23 @@ export default function App() {
                       </div>
                       {(
                         [
-                          { key: 'vwc', label: '슬래브 수분함량 VWC (%)', step: 0.5 },
-                          { key: 'drainage_rate', label: '배액율 (%)', step: 0.5 },
-                          { key: 'y_actual', label: '실제수확량 (kg/m²)', step: 0.05 },
-                          { key: 'y_target', label: '목표수확량 (kg/m²)', step: 0.05 },
-                          { key: 'stem_diameter', label: '줄기직경 (mm)', step: 0.1 },
-                          { key: 'stem_shrinkage', label: '줄기 수축량 (mm)', step: 0.05 },
+                          { key: 'vwc', label: '슬래브 수분함량 VWC (%)', min: 20, max: 95, step: 0.5 },
+                          { key: 'drainage_rate', label: '배액율 (%)', min: 0, max: 80, step: 0.5 },
+                          { key: 'y_actual', label: '실제수확량 (kg/m²)', min: 0, max: 15, step: 0.05 },
+                          { key: 'y_target', label: '목표수확량 (kg/m²)', min: 0, max: 15, step: 0.05 },
+                          { key: 'stem_diameter', label: '줄기직경 (mm)', min: 4, max: 25, step: 0.1 },
+                          { key: 'stem_shrinkage', label: '줄기 수축량 (mm)', min: 0, max: 3, step: 0.05 },
                         ] as const
                       ).map((field) => (
-                        <label key={field.key} className="block space-y-1">
-                          <span className="text-xs font-semibold text-[#475569]">{field.label}</span>
-                          <input
-                            type="number"
-                            step={field.step}
-                            value={formState[field.key]}
-                            onChange={(e) =>
-                              setFormState({ ...formState, [field.key]: Number(e.target.value) })
-                            }
-                            className="w-full px-3 py-2 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-sm font-mono-num focus:outline-none focus:ring-2 focus:ring-[#2563eb]"
-                          />
-                        </label>
+                        <SyncedRangeField
+                          key={field.key}
+                          label={field.label}
+                          min={field.min}
+                          max={field.max}
+                          step={field.step}
+                          value={formState[field.key]}
+                          onChange={(val) => setFormState({ ...formState, [field.key]: val })}
+                        />
                       ))}
                     </div>
                   </div>
@@ -1139,126 +1260,98 @@ export default function App() {
                       />
                     </button>
                     {showTab1SteeringFields && (
-                      <div className="p-4 border-t border-[#e2e8f0] bg-white grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-                        <label className="block space-y-1">
-                          <span className="text-xs font-semibold text-[#475569]">
-                            일일 증산량 transpiration_daily (L/m²/d)
-                          </span>
-                          <input
-                            type="number"
+                      <div className="p-4 border-t border-[#e2e8f0] bg-white grid grid-cols-1 md:grid-cols-3 gap-5">
+                        <div className="space-y-3">
+                          <SyncedRangeField
+                            label="일일 증산량 transpiration_daily (L/m²/d)"
+                            min={0}
+                            max={12}
                             step={0.1}
                             value={formState.transpiration_daily}
-                            onChange={(e) =>
-                              setFormState({ ...formState, transpiration_daily: Number(e.target.value) })
-                            }
-                            className="w-full px-3 py-2 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-sm font-mono-num focus:outline-none focus:ring-2 focus:ring-[#2563eb]"
+                            onChange={(val) => setFormState({ ...formState, transpiration_daily: val })}
                           />
-                        </label>
-                        <label className="block space-y-1">
-                          <span className="text-xs font-semibold text-[#475569]">
-                            야간 드라이백 night_dryback_pct (%)
-                          </span>
-                          <input
-                            type="number"
+                          <SyncedRangeField
+                            label="야간 드라이백 night_dryback_pct (%)"
+                            min={0}
+                            max={35}
                             step={0.5}
                             value={formState.night_dryback_pct}
-                            onChange={(e) =>
-                              setFormState({ ...formState, night_dryback_pct: Number(e.target.value) })
-                            }
-                            className="w-full px-3 py-2 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-sm font-mono-num focus:outline-none focus:ring-2 focus:ring-[#2563eb]"
+                            onChange={(val) => setFormState({ ...formState, night_dryback_pct: val })}
                           />
-                        </label>
-                        <label className="block space-y-1">
-                          <span className="text-xs font-semibold text-[#475569]">
-                            개화화방 거리 truss_dist_cm (cm)
-                          </span>
-                          <input
-                            type="number"
+                          <SyncedRangeField
+                            label="개화화방 거리 truss_dist_cm (cm)"
+                            min={5}
+                            max={35}
                             step={0.5}
                             value={formState.truss_dist_cm}
-                            onChange={(e) =>
-                              setFormState({ ...formState, truss_dist_cm: Number(e.target.value) })
-                            }
-                            className="w-full px-3 py-2 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-sm font-mono-num focus:outline-none focus:ring-2 focus:ring-[#2563eb]"
+                            onChange={(val) => setFormState({ ...formState, truss_dist_cm: val })}
                           />
-                        </label>
-                        <label className="block space-y-1">
-                          <span className="text-xs font-semibold text-[#475569]">
-                            상부 엽자세 leaf_posture_code
-                          </span>
-                          <select
-                            value={formState.leaf_posture_code}
-                            onChange={(e) =>
-                              setFormState({ ...formState, leaf_posture_code: Number(e.target.value) })
-                            }
-                            className="w-full px-3 py-2 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-[#2563eb]"
-                          >
-                            <option value={0}>STANDBY/O(수평 · 0)</option>
-                            <option value={-1}>UP(상향 · -1)</option>
-                            <option value={1}>DOWN(하향 · +1)</option>
-                          </select>
-                        </label>
-                        <label className="block space-y-1">
-                          <span className="text-xs font-semibold text-[#475569]">엽색 SPAD (leaf_spad)</span>
-                          <input
-                            type="number"
+                        </div>
+                        <div className="space-y-3">
+                          <SyncedRangeField
+                            label="엽색 SPAD (leaf_spad)"
+                            min={15}
+                            max={75}
                             step={0.5}
                             value={formState.leaf_spad}
-                            onChange={(e) =>
-                              setFormState({ ...formState, leaf_spad: Number(e.target.value) })
-                            }
-                            className="w-full px-3 py-2 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-sm font-mono-num focus:outline-none focus:ring-2 focus:ring-[#2563eb]"
+                            onChange={(val) => setFormState({ ...formState, leaf_spad: val })}
                           />
-                        </label>
-                        <label className="block space-y-1">
-                          <span className="text-xs font-semibold text-[#475569]">
-                            일일 순광합성 적산 cum_pn_daily
-                          </span>
-                          <input
-                            type="number"
+                          <SyncedRangeField
+                            label="일일 순광합성 적산 cum_pn_daily"
+                            min={0}
+                            max={50}
                             step={0.5}
                             value={formState.cum_pn_daily}
-                            onChange={(e) =>
-                              setFormState({ ...formState, cum_pn_daily: Number(e.target.value) })
-                            }
-                            className="w-full px-3 py-2 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-sm font-mono-num focus:outline-none focus:ring-2 focus:ring-[#2563eb]"
+                            onChange={(val) => setFormState({ ...formState, cum_pn_daily: val })}
                           />
-                        </label>
-                        <label className="block space-y-1">
-                          <span className="text-xs font-semibold text-[#475569]">
-                            일일 질소 공급량 n_supply_daily
-                          </span>
-                          <input
-                            type="number"
+                          <SyncedRangeField
+                            label="일일 질소 공급량 n_supply_daily"
+                            min={0}
+                            max={50}
                             step={0.5}
                             value={formState.n_supply_daily}
-                            onChange={(e) =>
-                              setFormState({ ...formState, n_supply_daily: Number(e.target.value) })
-                            }
-                            className="w-full px-3 py-2 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-sm font-mono-num focus:outline-none focus:ring-2 focus:ring-[#2563eb]"
+                            onChange={(val) => setFormState({ ...formState, n_supply_daily: val })}
                           />
-                        </label>
-                        <label className="block space-y-1">
-                          <span className="text-xs font-semibold text-[#475569]">
-                            이전 조향 단계 current_stage
-                          </span>
-                          <select
-                            value={formState.current_stage}
-                            onChange={(e) =>
-                              setFormState({
-                                ...formState,
-                                current_stage: normalizeSteeringStage(e.target.value),
-                              })
-                            }
-                            className="w-full px-3 py-2 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-[#2563eb]"
-                          >
-                            {(['STANDBY', 'VEG_1', 'VEG_2', 'GEN_1', 'GEN_2'] as const).map((stg) => (
-                              <option key={stg} value={stg}>
-                                {stg}
-                              </option>
-                            ))}
-                          </select>
-                        </label>
+                        </div>
+                        <div className="space-y-3">
+                          <label className="block space-y-1">
+                            <span className="text-xs font-semibold text-[#475569]">
+                              상부 엽자세 leaf_posture_code
+                            </span>
+                            <select
+                              value={formState.leaf_posture_code}
+                              onChange={(e) =>
+                                setFormState({ ...formState, leaf_posture_code: Number(e.target.value) })
+                              }
+                              className="w-full px-3 py-2 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-[#2563eb]"
+                            >
+                              <option value={0}>STANDBY/O(수평 · 0)</option>
+                              <option value={-1}>UP(상향 · -1)</option>
+                              <option value={1}>DOWN(하향 · +1)</option>
+                            </select>
+                          </label>
+                          <label className="block space-y-1">
+                            <span className="text-xs font-semibold text-[#475569]">
+                              이전 조향 단계 current_stage
+                            </span>
+                            <select
+                              value={formState.current_stage}
+                              onChange={(e) =>
+                                setFormState({
+                                  ...formState,
+                                  current_stage: normalizeSteeringStage(e.target.value),
+                                })
+                              }
+                              className="w-full px-3 py-2 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-[#2563eb]"
+                            >
+                              {(['STANDBY', 'VEG_1', 'VEG_2', 'GEN_1', 'GEN_2'] as const).map((stg) => (
+                                <option key={stg} value={stg}>
+                                  {stg}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                        </div>
                       </div>
                     )}
                   </div>
@@ -1490,57 +1583,39 @@ export default function App() {
                   </button>
                 </div>
 
-                {/* 3-Column Sliders + Inputs for GBI & C/N & EC/Screen */}
+                {/* 3-Column Sliders + Steppers for GBI & C/N & EC/Screen */}
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
                   <div className="space-y-3">
                     <div className="bg-[#eff6ff] text-[#0f172a] px-3 py-2 rounded-lg text-xs font-bold">
-                      GBI 형태 지표 (가중치 0.50 · 슬라이더)
+                      GBI 형태 지표 (가중치 0.50 · 슬라이더+스테퍼)
                     </div>
                     {(
                       [
                         {
                           key: 'stem_diameter' as const,
                           label: '줄기 직경 stem_diameter (mm · 30%)',
-                          min: 6.0,
-                          max: 18.0,
+                          min: 4.0,
+                          max: 25.0,
                           step: 0.1,
                         },
                         {
                           key: 'truss_dist_cm' as const,
                           label: '개화화방 거리 truss_dist_cm (cm · 10% 연계)',
-                          min: 8.0,
-                          max: 30.0,
+                          min: 5.0,
+                          max: 35.0,
                           step: 0.5,
                         },
                       ] as const
                     ).map((s) => (
-                      <div key={s.key} className="space-y-1">
-                        <div className="flex items-center justify-between text-xs">
-                          <span className="font-semibold text-[#475569]">{s.label}</span>
-                          <input
-                            type="number"
-                            min={s.min}
-                            max={s.max}
-                            step={s.step}
-                            value={steerInputs[s.key]}
-                            onChange={(e) =>
-                              setSteerInputs({ ...steerInputs, [s.key]: Number(e.target.value) })
-                            }
-                            className="w-20 px-2 py-0.5 rounded border border-[#cbd5e1] bg-[#f8fafc] text-right font-mono-num font-bold text-[#1d4ed8]"
-                          />
-                        </div>
-                        <input
-                          type="range"
-                          min={s.min}
-                          max={s.max}
-                          step={s.step}
-                          value={Math.min(s.max, Math.max(s.min, steerInputs[s.key]))}
-                          onChange={(e) =>
-                            setSteerInputs({ ...steerInputs, [s.key]: Number(e.target.value) })
-                          }
-                          className="w-full accent-[#2563eb] cursor-pointer"
-                        />
-                      </div>
+                      <SyncedRangeField
+                        key={s.key}
+                        label={s.label}
+                        min={s.min}
+                        max={s.max}
+                        step={s.step}
+                        value={steerInputs[s.key]}
+                        onChange={(val) => setSteerInputs({ ...steerInputs, [s.key]: val })}
+                      />
                     ))}
                     <label className="block space-y-1">
                       <span className="text-xs font-semibold text-[#475569]">상부 엽자세 leaf_posture_code</span>
@@ -1556,67 +1631,48 @@ export default function App() {
                         <option value={1}>DOWN(하향 · +1/영양)</option>
                       </select>
                     </label>
-                    <div className="space-y-1">
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="font-semibold text-[#475569]">엽색 지수 leaf_spad (SPAD · 10%)</span>
-                        <input
-                          type="number"
-                          min={25}
-                          max={65}
-                          step={0.5}
-                          value={steerInputs.leaf_spad}
-                          onChange={(e) =>
-                            setSteerInputs({ ...steerInputs, leaf_spad: Number(e.target.value) })
-                          }
-                          className="w-20 px-2 py-0.5 rounded border border-[#cbd5e1] bg-[#f8fafc] text-right font-mono-num font-bold text-[#1d4ed8]"
-                        />
-                      </div>
-                      <input
-                        type="range"
-                        min={25}
-                        max={65}
-                        step={0.5}
-                        value={Math.min(65, Math.max(25, steerInputs.leaf_spad))}
-                        onChange={(e) =>
-                          setSteerInputs({ ...steerInputs, leaf_spad: Number(e.target.value) })
-                        }
-                        className="w-full accent-[#2563eb] cursor-pointer"
-                      />
-                    </div>
+                    <SyncedRangeField
+                      label="엽색 지수 leaf_spad (SPAD · 10%)"
+                      min={15}
+                      max={75}
+                      step={0.5}
+                      value={steerInputs.leaf_spad}
+                      onChange={(val) => setSteerInputs({ ...steerInputs, leaf_spad: val })}
+                    />
                   </div>
 
                   <div className="space-y-3">
                     <div className="bg-[#eff6ff] text-[#0f172a] px-3 py-2 rounded-lg text-xs font-bold">
-                      GBI 대사 · 보호 지표 (가중치 0.50 · 슬라이더)
+                      GBI 대사 · 보호 지표 (가중치 0.50 · 슬라이더+스테퍼)
                     </div>
                     {(
                       [
                         {
                           key: 'transpiration_daily' as const,
                           label: '일일 증산량 transpiration_daily (L/m²/d · 25%)',
-                          min: 0.5,
-                          max: 8.0,
+                          min: 0.0,
+                          max: 12.0,
                           step: 0.1,
                         },
                         {
                           key: 'night_dryback_pct' as const,
                           label: '야간 드라이백 night_dryback_pct (% · 25%)',
-                          min: 2.0,
-                          max: 25.0,
+                          min: 0.0,
+                          max: 35.0,
                           step: 0.5,
                         },
                         {
                           key: 'vwc' as const,
                           label: '현재 슬래브 VWC (%)',
-                          min: 35.0,
-                          max: 80.0,
+                          min: 20.0,
+                          max: 95.0,
                           step: 0.5,
                         },
                         {
                           key: 'tr_index' as const,
                           label: 'T/R 균형 지수 tr_index (보호 기준)',
-                          min: 1.0,
-                          max: 4.5,
+                          min: 0.5,
+                          max: 6.0,
                           step: 0.05,
                         },
                         {
@@ -1628,33 +1684,15 @@ export default function App() {
                         },
                       ] as const
                     ).map((s) => (
-                      <div key={s.key} className="space-y-1">
-                        <div className="flex items-center justify-between text-xs">
-                          <span className="font-semibold text-[#475569]">{s.label}</span>
-                          <input
-                            type="number"
-                            min={s.min}
-                            max={s.max}
-                            step={s.step}
-                            value={steerInputs[s.key]}
-                            onChange={(e) =>
-                              setSteerInputs({ ...steerInputs, [s.key]: Number(e.target.value) })
-                            }
-                            className="w-20 px-2 py-0.5 rounded border border-[#cbd5e1] bg-[#f8fafc] text-right font-mono-num font-bold text-[#1d4ed8]"
-                          />
-                        </div>
-                        <input
-                          type="range"
-                          min={s.min}
-                          max={s.max}
-                          step={s.step}
-                          value={Math.min(s.max, Math.max(s.min, steerInputs[s.key]))}
-                          onChange={(e) =>
-                            setSteerInputs({ ...steerInputs, [s.key]: Number(e.target.value) })
-                          }
-                          className="w-full accent-[#2563eb] cursor-pointer"
-                        />
-                      </div>
+                      <SyncedRangeField
+                        key={s.key}
+                        label={s.label}
+                        min={s.min}
+                        max={s.max}
+                        step={s.step}
+                        value={steerInputs[s.key]}
+                        onChange={(val) => setSteerInputs({ ...steerInputs, [s.key]: val })}
+                      />
                     ))}
                   </div>
 
@@ -1667,46 +1705,28 @@ export default function App() {
                         {
                           key: 'cum_pn_daily' as const,
                           label: '일일 순광합성 적산 cum_pn_daily',
-                          min: 5.0,
-                          max: 40.0,
+                          min: 0.0,
+                          max: 50.0,
                           step: 0.5,
                         },
                         {
                           key: 'n_supply_daily' as const,
                           label: '일일 질소 공급량 n_supply_daily',
-                          min: 5.0,
-                          max: 40.0,
+                          min: 0.0,
+                          max: 50.0,
                           step: 0.5,
                         },
                       ] as const
                     ).map((s) => (
-                      <div key={s.key} className="space-y-1">
-                        <div className="flex items-center justify-between text-xs">
-                          <span className="font-semibold text-[#475569]">{s.label}</span>
-                          <input
-                            type="number"
-                            min={s.min}
-                            max={s.max}
-                            step={s.step}
-                            value={steerInputs[s.key]}
-                            onChange={(e) =>
-                              setSteerInputs({ ...steerInputs, [s.key]: Number(e.target.value) })
-                            }
-                            className="w-20 px-2 py-0.5 rounded border border-[#cbd5e1] bg-[#f8fafc] text-right font-mono-num font-bold text-[#1d4ed8]"
-                          />
-                        </div>
-                        <input
-                          type="range"
-                          min={s.min}
-                          max={s.max}
-                          step={s.step}
-                          value={Math.min(s.max, Math.max(s.min, steerInputs[s.key]))}
-                          onChange={(e) =>
-                            setSteerInputs({ ...steerInputs, [s.key]: Number(e.target.value) })
-                          }
-                          className="w-full accent-[#2563eb] cursor-pointer"
-                        />
-                      </div>
+                      <SyncedRangeField
+                        key={s.key}
+                        label={s.label}
+                        min={s.min}
+                        max={s.max}
+                        step={s.step}
+                        value={steerInputs[s.key]}
+                        onChange={(val) => setSteerInputs({ ...steerInputs, [s.key]: val })}
+                      />
                     ))}
                     <label className="block space-y-1">
                       <span className="text-xs font-semibold text-[#475569]">이전 조향 단계 current_stage</span>
@@ -1727,50 +1747,24 @@ export default function App() {
                         ))}
                       </select>
                     </label>
-                    <div className="grid grid-cols-2 gap-2.5">
-                      <label className="block space-y-1">
-                        <span className="text-xs font-semibold text-[#475569]">공급 EC</span>
-                        <input
-                          type="number"
-                          step={0.1}
-                          value={steerInputs.feed_ec}
-                          onChange={(e) => setSteerInputs({ ...steerInputs, feed_ec: Number(e.target.value) })}
-                          className="w-full px-2.5 py-1.5 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-sm font-mono-num"
-                        />
-                      </label>
-                      <label className="block space-y-1">
-                        <span className="text-xs font-semibold text-[#475569]">배액 EC</span>
-                        <input
-                          type="number"
-                          step={0.1}
-                          value={steerInputs.drain_ec}
-                          onChange={(e) => setSteerInputs({ ...steerInputs, drain_ec: Number(e.target.value) })}
-                          className="w-full px-2.5 py-1.5 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-sm font-mono-num"
-                        />
-                      </label>
-                    </div>
-                    <div className="grid grid-cols-2 gap-2.5">
-                      <label className="block space-y-1">
-                        <span className="text-xs font-semibold text-[#475569]">1차 스크린 (%)</span>
-                        <input
-                          type="number"
-                          step={5}
-                          value={steerInputs.screen1_pct}
-                          onChange={(e) => setSteerInputs({ ...steerInputs, screen1_pct: Number(e.target.value) })}
-                          className="w-full px-2.5 py-1.5 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-sm font-mono-num"
-                        />
-                      </label>
-                      <label className="block space-y-1">
-                        <span className="text-xs font-semibold text-[#475569]">2차 스크린 (%)</span>
-                        <input
-                          type="number"
-                          step={5}
-                          value={steerInputs.screen2_pct}
-                          onChange={(e) => setSteerInputs({ ...steerInputs, screen2_pct: Number(e.target.value) })}
-                          className="w-full px-2.5 py-1.5 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-sm font-mono-num"
-                        />
-                      </label>
-                    </div>
+                    {(
+                      [
+                        { key: 'feed_ec' as const, label: '공급 EC (feed_ec, dS/m)', min: 0.5, max: 6.0, step: 0.1 },
+                        { key: 'drain_ec' as const, label: '배액 EC (drain_ec, dS/m)', min: 0.5, max: 8.0, step: 0.1 },
+                        { key: 'screen1_pct' as const, label: '1차 스크린 (%)', min: 0, max: 100, step: 1 },
+                        { key: 'screen2_pct' as const, label: '2차 스크린 (%)', min: 0, max: 100, step: 1 },
+                      ] as const
+                    ).map((s) => (
+                      <SyncedRangeField
+                        key={s.key}
+                        label={s.label}
+                        min={s.min}
+                        max={s.max}
+                        step={s.step}
+                        value={steerInputs[s.key]}
+                        onChange={(val) => setSteerInputs({ ...steerInputs, [s.key]: val })}
+                      />
+                    ))}
                   </div>
                 </div>
 
