@@ -40,6 +40,9 @@ import {
   SmartFarmRow,
   SteeringCalibConfig,
   SteeringStage,
+  TAB1_STEERING_8_KEYS,
+  Tab1Steering8Key,
+  deriveTab1SteeringPreview,
 } from './smartfarmEngine';
 
 type TabKey = 'tab1' | 'tab2' | 'tab3' | 'tab4' | 'tab5' | 'tab6' | 'tab7';
@@ -166,7 +169,7 @@ function SyncedRangeField({
             type="number"
             min={min}
             max={max}
-            step={step}
+            step="any"
             value={draft}
             onChange={(e) => {
               const raw = e.target.value;
@@ -222,34 +225,36 @@ export default function App() {
   const [activeWeekNo, setActiveWeekNo] = useState<number>(23);
 
   // Tab 1 form state
-  const [formState, setFormState] = useState({
-    zone_id: 'Zone_A',
-    week_no: 23,
-    dli_daily: 25.0,
-    t_mean: 20.0,
-    t_day: 23.0,
-    t_night: 17.0,
-    vpd_mean: 1.3,
-    vpd_max: 1.8,
-    rh_mean: 75.0,
-    fruit_load: 70.0,
-    t_leaf: 19.0,
-    cwsi: 0.2,
-    vwc: 60.0,
-    drainage_rate: 30.0,
-    y_actual: 3.5,
-    y_target: 3.0,
-    stem_diameter: 11.0,
-    stem_shrinkage: 0.4,
-    transpiration_daily: 3.6,
-    night_dryback_pct: 12.0,
-    truss_dist_cm: 18.0,
-    leaf_posture_code: 0,
-    leaf_spad: 46.0,
-    cum_pn_daily: 20.0,
-    n_supply_daily: 20.0,
-    current_stage: 'STANDBY' as SteeringStage,
+  const [formState, setFormState] = useState(() => {
+    const baseSource = {
+      zone_id: 'Zone_A',
+      week_no: 23,
+      dli_daily: 25.0,
+      t_mean: 20.0,
+      t_day: 23.0,
+      t_night: 17.0,
+      vpd_mean: 1.3,
+      vpd_max: 1.8,
+      rh_mean: 75.0,
+      fruit_load: 70.0,
+      t_leaf: 19.0,
+      cwsi: 0.2,
+      vwc: 60.0,
+      drainage_rate: 30.0,
+      y_actual: 3.5,
+      y_target: 3.0,
+      stem_diameter: 11.0,
+      stem_shrinkage: 0.4,
+    };
+    const preview8 = deriveTab1SteeringPreview({ ...baseSource, prev_stage: 'STANDBY' });
+    return {
+      ...baseSource,
+      ...preview8,
+    };
   });
+  const [tab1ManualOverrides, setTab1ManualOverrides] = useState<
+    Partial<Record<Tab1Steering8Key, boolean>>
+  >({});
   const [showTab1SteeringFields, setShowTab1SteeringFields] = useState<boolean>(false);
   const [tab1LastSaved, setTab1LastSaved] = useState<{
     zone_id: string;
@@ -351,6 +356,180 @@ export default function App() {
       .filter((r) => r.steering_stage !== null)
       .sort((a, b) => (a.zone_id !== b.zone_id ? a.zone_id.localeCompare(b.zone_id) : b.week_no - a.week_no));
   }, [rows]);
+
+  const getPrevWeekStage = (
+    zone: string,
+    week: number,
+    dataset: SmartFarmRow[] = rows
+  ): SteeringStage => {
+    const prevRow = dataset.find((r) => r.zone_id === zone && r.week_no === week - 1);
+    return normalizeSteeringStage(prevRow?.steering_stage ?? prevRow?.current_stage ?? 'STANDBY');
+  };
+
+  const handleTab1SourceChange = (
+    key:
+      | 'dli_daily'
+      | 't_mean'
+      | 't_day'
+      | 't_night'
+      | 'vpd_mean'
+      | 'vpd_max'
+      | 'rh_mean'
+      | 'fruit_load'
+      | 't_leaf'
+      | 'cwsi'
+      | 'vwc'
+      | 'drainage_rate'
+      | 'y_actual'
+      | 'y_target'
+      | 'stem_diameter'
+      | 'stem_shrinkage',
+    val: number
+  ) => {
+    setFormState((prev) => {
+      const next = { ...prev, [key]: val };
+      const prevStage = getPrevWeekStage(next.zone_id, next.week_no, rows);
+      const preview = deriveTab1SteeringPreview({
+        dli_daily: next.dli_daily,
+        t_mean: next.t_mean,
+        t_day: next.t_day,
+        t_night: next.t_night,
+        vpd_mean: next.vpd_mean,
+        vwc: next.vwc,
+        drainage_rate: next.drainage_rate,
+        fruit_load: next.fruit_load,
+        stem_diameter: next.stem_diameter,
+        cwsi: next.cwsi,
+        prev_stage: prevStage,
+      });
+      return {
+        ...next,
+        transpiration_daily: tab1ManualOverrides.transpiration_daily
+          ? next.transpiration_daily
+          : preview.transpiration_daily,
+        night_dryback_pct: tab1ManualOverrides.night_dryback_pct
+          ? next.night_dryback_pct
+          : preview.night_dryback_pct,
+        truss_dist_cm: tab1ManualOverrides.truss_dist_cm ? next.truss_dist_cm : preview.truss_dist_cm,
+        leaf_spad: tab1ManualOverrides.leaf_spad ? next.leaf_spad : preview.leaf_spad,
+        cum_pn_daily: tab1ManualOverrides.cum_pn_daily ? next.cum_pn_daily : preview.cum_pn_daily,
+        n_supply_daily: tab1ManualOverrides.n_supply_daily
+          ? next.n_supply_daily
+          : preview.n_supply_daily,
+        leaf_posture_code: tab1ManualOverrides.leaf_posture_code
+          ? next.leaf_posture_code
+          : preview.leaf_posture_code,
+        current_stage: tab1ManualOverrides.current_stage ? next.current_stage : preview.current_stage,
+      };
+    });
+  };
+
+  const handleTab1SteeringChange = <K extends Tab1Steering8Key>(
+    key: K,
+    val: (typeof formState)[K]
+  ) => {
+    setTab1ManualOverrides((prev) => ({ ...prev, [key]: true }));
+    setFormState((prev) => ({ ...prev, [key]: val }));
+  };
+
+  const handleTab1ZoneWeekChange = (nextZone: string, nextWeekRaw: number) => {
+    const nextWeek = Math.max(1, Math.min(52, Math.round(Number.isFinite(nextWeekRaw) ? nextWeekRaw : 1)));
+    setTab1ManualOverrides({});
+    const existing = rows.find((r) => r.zone_id === nextZone && r.week_no === nextWeek);
+    const prevStage = getPrevWeekStage(nextZone, nextWeek, rows);
+    if (existing) {
+      const preview = deriveTab1SteeringPreview({
+        dli_daily: existing.dli_daily,
+        t_mean: existing.t_mean,
+        t_day: existing.t_day,
+        t_night: existing.t_night,
+        vpd_mean: existing.vpd_mean,
+        vwc: existing.vwc,
+        drainage_rate: existing.drainage_rate,
+        fruit_load: existing.fruit_load,
+        stem_diameter: existing.stem_diameter,
+        cwsi: existing.cwsi,
+        prev_stage: existing.current_stage ?? prevStage,
+      });
+      setFormState({
+        zone_id: nextZone,
+        week_no: nextWeek,
+        dli_daily: existing.dli_daily,
+        t_mean: existing.t_mean,
+        t_day: existing.t_day,
+        t_night: existing.t_night,
+        vpd_mean: existing.vpd_mean,
+        vpd_max: existing.vpd_max,
+        rh_mean: existing.rh_mean,
+        fruit_load: existing.fruit_load,
+        t_leaf: existing.t_leaf,
+        cwsi: existing.cwsi,
+        vwc: existing.vwc,
+        drainage_rate: existing.drainage_rate,
+        y_actual: existing.y_actual,
+        y_target: existing.y_target,
+        stem_diameter: existing.stem_diameter,
+        stem_shrinkage: existing.stem_shrinkage,
+        transpiration_daily: existing.transpiration_daily ?? preview.transpiration_daily,
+        night_dryback_pct: existing.night_dryback_pct ?? preview.night_dryback_pct,
+        truss_dist_cm: existing.truss_dist_cm ?? preview.truss_dist_cm,
+        leaf_spad: existing.leaf_spad ?? preview.leaf_spad,
+        cum_pn_daily: existing.cum_pn_daily ?? preview.cum_pn_daily,
+        n_supply_daily: existing.n_supply_daily ?? preview.n_supply_daily,
+        leaf_posture_code:
+          existing.leaf_posture_code !== null && existing.leaf_posture_code !== undefined
+            ? normalizeLeafPostureCode(existing.leaf_posture_code)
+            : preview.leaf_posture_code,
+        current_stage: normalizeSteeringStage(existing.current_stage ?? prevStage),
+      });
+    } else {
+      setFormState((prev) => {
+        const preview = deriveTab1SteeringPreview({
+          dli_daily: prev.dli_daily,
+          t_mean: prev.t_mean,
+          t_day: prev.t_day,
+          t_night: prev.t_night,
+          vpd_mean: prev.vpd_mean,
+          vwc: prev.vwc,
+          drainage_rate: prev.drainage_rate,
+          fruit_load: prev.fruit_load,
+          stem_diameter: prev.stem_diameter,
+          cwsi: prev.cwsi,
+          prev_stage: prevStage,
+        });
+        return {
+          ...prev,
+          zone_id: nextZone,
+          week_no: nextWeek,
+          ...preview,
+        };
+      });
+    }
+  };
+
+  const handleTab1ResetSteeringAuto = () => {
+    setTab1ManualOverrides({});
+    setFormState((prev) => {
+      const prevStage = getPrevWeekStage(prev.zone_id, prev.week_no, rows);
+      const preview = deriveTab1SteeringPreview({
+        dli_daily: prev.dli_daily,
+        t_mean: prev.t_mean,
+        t_day: prev.t_day,
+        t_night: prev.t_night,
+        vpd_mean: prev.vpd_mean,
+        vwc: prev.vwc,
+        drainage_rate: prev.drainage_rate,
+        fruit_load: prev.fruit_load,
+        stem_diameter: prev.stem_diameter,
+        cwsi: prev.cwsi,
+        prev_stage: prevStage,
+      });
+      return {
+        ...prev,
+        ...preview,
+      };
+    });
+  };
 
   // Tab 1 submit handler
   const handleFormSubmit = (e: React.FormEvent) => {
@@ -1131,9 +1310,9 @@ export default function App() {
                   </div>
                 )}
 
-                <form onSubmit={handleFormSubmit} className="space-y-6">
+                <form onSubmit={handleFormSubmit} noValidate className="space-y-6">
                   <div className="text-xs text-[#475569] bg-[#f8fafc] border border-[#e2e8f0] rounded-xl px-3.5 py-2">
-                    각 지표의 레인지 슬라이더를 움직이거나 우측 숫자 입력·스테퍼(−/+)를 조정하면 두 값이 실시간으로 동기화됩니다.
+                    각 지표의 레인지 슬라이더를 움직이거나 우측 숫자 입력·스테퍼(−/+)를 조정하면 두 값이 실시간으로 동기화되며, 원천 입력 변경 시 하단 4.2 생육 조향 실측 지표가 자동 연산됩니다.
                   </div>
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
                     {/* Group 1 */}
@@ -1145,7 +1324,7 @@ export default function App() {
                         <span className="text-xs font-semibold text-[#475569]">구역</span>
                         <select
                           value={formState.zone_id}
-                          onChange={(e) => setFormState({ ...formState, zone_id: e.target.value })}
+                          onChange={(e) => handleTab1ZoneWeekChange(e.target.value, formState.week_no)}
                           className="w-full px-3 py-2 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-sm font-medium focus:outline-none focus:ring-2 focus:ring-[#2563eb]"
                         >
                           {['Zone_A', 'Zone_B', 'Zone_C', 'Zone_D', 'Zone_E'].map((z) => (
@@ -1164,7 +1343,7 @@ export default function App() {
                           max={52}
                           value={formState.week_no}
                           onChange={(e) =>
-                            setFormState({ ...formState, week_no: Number(e.target.value) })
+                            handleTab1ZoneWeekChange(formState.zone_id, Number(e.target.value))
                           }
                           className="w-full px-3 py-2 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-sm font-mono-num focus:outline-none focus:ring-2 focus:ring-[#2563eb]"
                         />
@@ -1184,7 +1363,7 @@ export default function App() {
                           max={field.max}
                           step={field.step}
                           value={formState[field.key]}
-                          onChange={(val) => setFormState({ ...formState, [field.key]: val })}
+                          onChange={(val) => handleTab1SourceChange(field.key, val)}
                         />
                       ))}
                     </div>
@@ -1211,7 +1390,7 @@ export default function App() {
                           max={field.max}
                           step={field.step}
                           value={formState[field.key]}
-                          onChange={(val) => setFormState({ ...formState, [field.key]: val })}
+                          onChange={(val) => handleTab1SourceChange(field.key, val)}
                         />
                       ))}
                     </div>
@@ -1238,127 +1417,165 @@ export default function App() {
                           max={field.max}
                           step={field.step}
                           value={formState[field.key]}
-                          onChange={(val) => setFormState({ ...formState, [field.key]: val })}
+                          onChange={(val) => handleTab1SourceChange(field.key, val)}
                         />
                       ))}
                     </div>
                   </div>
 
-                  {/* Collapsible 4.2 Steering 8 Fields */}
-                  <div className="border border-[#e2e8f0] rounded-xl overflow-hidden bg-[#f8fafc]">
-                    <button
-                      type="button"
-                      onClick={() => setShowTab1SteeringFields((prev) => !prev)}
-                      className="w-full px-4 py-2.5 flex items-center justify-between text-xs font-bold text-[#1e3a8a] hover:bg-[#eff6ff] transition-colors cursor-pointer"
-                    >
-                      <span className="inline-flex items-center gap-1.5">
-                        <Sprout className="w-3.5 h-3.5 text-[#2563eb]" />
-                        🌱 4.2 생육 조향 실측 지표 (8종 · 기본값 자동 적용)
-                      </span>
-                      <ChevronDown
-                        className={`w-4 h-4 transition-transform ${showTab1SteeringFields ? 'rotate-180' : ''}`}
-                      />
-                    </button>
-                    {showTab1SteeringFields && (
-                      <div className="p-4 border-t border-[#e2e8f0] bg-white grid grid-cols-1 md:grid-cols-3 gap-5">
-                        <div className="space-y-3">
-                          <SyncedRangeField
-                            label="일일 증산량 transpiration_daily (L/m²/d)"
-                            min={0}
-                            max={12}
-                            step={0.1}
-                            value={formState.transpiration_daily}
-                            onChange={(val) => setFormState({ ...formState, transpiration_daily: val })}
-                          />
-                          <SyncedRangeField
-                            label="야간 드라이백 night_dryback_pct (%)"
-                            min={0}
-                            max={35}
-                            step={0.5}
-                            value={formState.night_dryback_pct}
-                            onChange={(val) => setFormState({ ...formState, night_dryback_pct: val })}
-                          />
-                          <SyncedRangeField
-                            label="개화화방 거리 truss_dist_cm (cm)"
-                            min={5}
-                            max={35}
-                            step={0.5}
-                            value={formState.truss_dist_cm}
-                            onChange={(val) => setFormState({ ...formState, truss_dist_cm: val })}
-                          />
-                        </div>
-                        <div className="space-y-3">
-                          <SyncedRangeField
-                            label="엽색 SPAD (leaf_spad)"
-                            min={15}
-                            max={75}
-                            step={0.5}
-                            value={formState.leaf_spad}
-                            onChange={(val) => setFormState({ ...formState, leaf_spad: val })}
-                          />
-                          <SyncedRangeField
-                            label="일일 순광합성 적산 cum_pn_daily"
-                            min={0}
-                            max={50}
-                            step={0.5}
-                            value={formState.cum_pn_daily}
-                            onChange={(val) => setFormState({ ...formState, cum_pn_daily: val })}
-                          />
-                          <SyncedRangeField
-                            label="일일 질소 공급량 n_supply_daily"
-                            min={0}
-                            max={50}
-                            step={0.5}
-                            value={formState.n_supply_daily}
-                            onChange={(val) => setFormState({ ...formState, n_supply_daily: val })}
-                          />
-                        </div>
-                        <div className="space-y-3">
-                          <label className="block space-y-1">
-                            <span className="text-xs font-semibold text-[#475569]">
-                              상부 엽자세 leaf_posture_code
+                  {/* Collapsible 4.2 Steering 8 Fields with Live Auto-Derivation */}
+                  {(() => {
+                    const manualCount = TAB1_STEERING_8_KEYS.filter(
+                      (k) => tab1ManualOverrides[k]
+                    ).length;
+                    return (
+                      <div className="border border-[#bfdbfe] rounded-xl overflow-hidden bg-[#f8fafc]">
+                        <div className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 bg-[#eff6ff]/70">
+                          <button
+                            type="button"
+                            onClick={() => setShowTab1SteeringFields((prev) => !prev)}
+                            className="flex items-center gap-2 text-xs font-bold text-[#1e3a8a] hover:text-[#2563eb] transition-colors cursor-pointer"
+                          >
+                            <Sprout className="w-3.5 h-3.5 text-[#2563eb]" />
+                            <span>4.2 생육 조향 실측 지표 (8종 · 실시간 자동 연산 연동)</span>
+                            <ChevronDown
+                              className={`w-4 h-4 transition-transform ${showTab1SteeringFields ? 'rotate-180' : ''}`}
+                            />
+                          </button>
+                          <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                            <span className="font-mono-num text-[#334155] bg-white border border-[#cbd5e1] rounded-md px-2 py-0.5">
+                              증산 {formState.transpiration_daily.toFixed(2)} · 드라이백{' '}
+                              {formState.night_dryback_pct.toFixed(1)}% · 일일Pn{' '}
+                              {formState.cum_pn_daily.toFixed(1)} · 질소{' '}
+                              {formState.n_supply_daily.toFixed(1)}
                             </span>
-                            <select
-                              value={formState.leaf_posture_code}
-                              onChange={(e) =>
-                                setFormState({ ...formState, leaf_posture_code: Number(e.target.value) })
-                              }
-                              className="w-full px-3 py-2 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-[#2563eb]"
+                            <span
+                              className={`font-semibold px-2 py-0.5 rounded-md border ${
+                                manualCount > 0
+                                  ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                  : 'bg-blue-50 text-[#1d4ed8] border-[#bfdbfe]'
+                              }`}
                             >
-                              <option value={0}>STANDBY/O(수평 · 0)</option>
-                              <option value={-1}>UP(상향 · -1)</option>
-                              <option value={1}>DOWN(하향 · +1)</option>
-                            </select>
-                          </label>
-                          <label className="block space-y-1">
-                            <span className="text-xs font-semibold text-[#475569]">
-                              이전 조향 단계 current_stage
+                              {manualCount > 0
+                                ? `수동 고정 ${manualCount}개 · 나머지 자동연동`
+                                : '전체 실시간 자동연동'}
                             </span>
-                            <select
-                              value={formState.current_stage}
-                              onChange={(e) =>
-                                setFormState({
-                                  ...formState,
-                                  current_stage: normalizeSteeringStage(e.target.value),
-                                })
-                              }
-                              className="w-full px-3 py-2 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-[#2563eb]"
+                            <button
+                              type="button"
+                              onClick={handleTab1ResetSteeringAuto}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#93c5fd] bg-white hover:bg-[#eff6ff] text-[#1d4ed8] font-bold transition-colors cursor-pointer"
                             >
-                              {(['STANDBY', 'VEG_1', 'VEG_2', 'GEN_1', 'GEN_2'] as const).map((stg) => (
-                                <option key={stg} value={stg}>
-                                  {stg}
-                                </option>
-                              ))}
-                            </select>
-                          </label>
+                              <RotateCcw className="w-3 h-3" />
+                              실시간 자동 연산값 적용/초기화
+                            </button>
+                          </div>
                         </div>
+                        {showTab1SteeringFields && (
+                          <div className="p-4 border-t border-[#e2e8f0] bg-white grid grid-cols-1 md:grid-cols-3 gap-5">
+                            <div className="space-y-3">
+                              <SyncedRangeField
+                                label={`일일 증산량 transpiration_daily (L/m²/d)${tab1ManualOverrides.transpiration_daily ? ' [수동]' : ''}`}
+                                min={0}
+                                max={12}
+                                step={0.05}
+                                value={formState.transpiration_daily}
+                                onChange={(val) => handleTab1SteeringChange('transpiration_daily', val)}
+                              />
+                              <SyncedRangeField
+                                label={`야간 드라이백 night_dryback_pct (%)${tab1ManualOverrides.night_dryback_pct ? ' [수동]' : ''}`}
+                                min={0}
+                                max={35}
+                                step={0.5}
+                                value={formState.night_dryback_pct}
+                                onChange={(val) => handleTab1SteeringChange('night_dryback_pct', val)}
+                              />
+                              <SyncedRangeField
+                                label={`개화화방 거리 truss_dist_cm (cm)${tab1ManualOverrides.truss_dist_cm ? ' [수동]' : ''}`}
+                                min={5}
+                                max={35}
+                                step={0.5}
+                                value={formState.truss_dist_cm}
+                                onChange={(val) => handleTab1SteeringChange('truss_dist_cm', val)}
+                              />
+                            </div>
+                            <div className="space-y-3">
+                              <SyncedRangeField
+                                label={`엽색 SPAD (leaf_spad)${tab1ManualOverrides.leaf_spad ? ' [수동]' : ''}`}
+                                min={15}
+                                max={75}
+                                step={0.5}
+                                value={formState.leaf_spad}
+                                onChange={(val) => handleTab1SteeringChange('leaf_spad', val)}
+                              />
+                              <SyncedRangeField
+                                label={`일일 순광합성 적산 cum_pn_daily${tab1ManualOverrides.cum_pn_daily ? ' [수동]' : ''}`}
+                                min={0}
+                                max={50}
+                                step={0.5}
+                                value={formState.cum_pn_daily}
+                                onChange={(val) => handleTab1SteeringChange('cum_pn_daily', val)}
+                              />
+                              <SyncedRangeField
+                                label={`일일 질소 공급량 n_supply_daily${tab1ManualOverrides.n_supply_daily ? ' [수동]' : ''}`}
+                                min={0}
+                                max={50}
+                                step={0.5}
+                                value={formState.n_supply_daily}
+                                onChange={(val) => handleTab1SteeringChange('n_supply_daily', val)}
+                              />
+                            </div>
+                            <div className="space-y-3">
+                              <label className="block space-y-1">
+                                <span className="text-xs font-semibold text-[#475569]">
+                                  상부 엽자세 leaf_posture_code
+                                  {tab1ManualOverrides.leaf_posture_code ? ' [수동]' : ''}
+                                </span>
+                                <select
+                                  value={formState.leaf_posture_code}
+                                  onChange={(e) =>
+                                    handleTab1SteeringChange('leaf_posture_code', Number(e.target.value))
+                                  }
+                                  className="w-full px-3 py-2 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-[#2563eb]"
+                                >
+                                  <option value={0}>STANDBY/O(수평 · 0)</option>
+                                  <option value={-1}>UP(상향 · -1)</option>
+                                  <option value={1}>DOWN(하향 · +1)</option>
+                                </select>
+                              </label>
+                              <label className="block space-y-1">
+                                <span className="text-xs font-semibold text-[#475569]">
+                                  이전 조향 단계 current_stage
+                                  {tab1ManualOverrides.current_stage ? ' [수동]' : ''}
+                                </span>
+                                <select
+                                  value={formState.current_stage}
+                                  onChange={(e) =>
+                                    handleTab1SteeringChange(
+                                      'current_stage',
+                                      normalizeSteeringStage(e.target.value)
+                                    )
+                                  }
+                                  className="w-full px-3 py-2 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-[#2563eb]"
+                                >
+                                  {(['STANDBY', 'VEG_1', 'VEG_2', 'GEN_1', 'GEN_2'] as const).map(
+                                    (stg) => (
+                                      <option key={stg} value={stg}>
+                                        {stg}
+                                      </option>
+                                    )
+                                  )}
+                                </select>
+                              </label>
+                            </div>
+                          </div>
+                        )}
                       </div>
-                    )}
-                  </div>
+                    );
+                  })()}
 
                   <button
                     type="submit"
-                    className="w-full py-3 rounded-xl bg-[#2563eb] hover:bg-[#1d4ed8] text-white font-bold text-sm transition-colors shadow-sm"
+                    className="w-full py-3 rounded-xl bg-[#2563eb] hover:bg-[#1d4ed8] text-white font-bold text-sm transition-colors shadow-sm cursor-pointer"
                   >
                     데이터 저장 및 자동 연산 실행
                   </button>

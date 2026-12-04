@@ -930,6 +930,107 @@ export function applyBatchCropSteering(
   });
 }
 
+export const TAB1_STEERING_8_KEYS = [
+  'transpiration_daily',
+  'night_dryback_pct',
+  'truss_dist_cm',
+  'leaf_spad',
+  'cum_pn_daily',
+  'n_supply_daily',
+  'leaf_posture_code',
+  'current_stage',
+] as const;
+
+export type Tab1Steering8Key = (typeof TAB1_STEERING_8_KEYS)[number];
+
+export interface Tab1Steering8Preview {
+  transpiration_daily: number;
+  night_dryback_pct: number;
+  truss_dist_cm: number;
+  leaf_spad: number;
+  cum_pn_daily: number;
+  n_supply_daily: number;
+  leaf_posture_code: number;
+  current_stage: SteeringStage;
+}
+
+export function deriveTab1SteeringPreview(params: {
+  dli_daily: number;
+  t_mean: number;
+  t_day: number;
+  t_night: number;
+  vpd_mean: number;
+  vwc: number;
+  drainage_rate: number;
+  fruit_load: number;
+  stem_diameter: number;
+  cwsi: number;
+  prev_stage?: SteeringStage | string | null;
+}): Tab1Steering8Preview {
+  const dli = toFiniteNumber(params.dli_daily, 25.0);
+  const tMean = toFiniteNumber(params.t_mean, 20.0);
+  const tDay = toFiniteNumber(params.t_day, tMean + 3.0);
+  const tNight = toFiniteNumber(params.t_night, tMean - 3.0);
+  const vpd = toFiniteNumber(params.vpd_mean, 1.3);
+  const vwc = toFiniteNumber(params.vwc, 60.0);
+  const drain = toFiniteNumber(params.drainage_rate, 30.0);
+  const fruit = toFiniteNumber(params.fruit_load, 70.0);
+  const stem = toFiniteNumber(params.stem_diameter, 11.0);
+  const cwsi = toFiniteNumber(params.cwsi, 0.2);
+  const dif = tDay - tNight;
+
+  const stressFactor = Math.max(0.45, 1.0 - Math.max(0.0, cwsi - 0.2) * 0.45);
+  const transpiration_daily = Number(
+    clip((dli * 0.11 + vpd * 0.45 + Math.max(0.0, tDay - 18.0) * 0.05) * stressFactor, 0.5, 10.0).toFixed(2)
+  );
+
+  const night_dryback_pct = Number(
+    clip(
+      14.0 - (vwc - 55.0) * 0.4 + (drain - 30.0) * 0.08 + (tNight - 17.0) * 0.15 + (fruit - 70.0) * 0.02,
+      2.0,
+      30.0
+    ).toFixed(1)
+  );
+
+  const tempFactor = Math.max(0.65, 1.0 - Math.abs(tMean - 21.0) * 0.015);
+  const pnStress = Math.max(0.5, 1.0 - Math.max(0.0, cwsi - 0.2) * 0.5);
+  const cum_pn_daily = Number(
+    clip((dli * 0.85 - vpd * 1.2) * tempFactor * pnStress + dif * 0.08, 2.0, 50.0).toFixed(1)
+  );
+
+  const nDemandFactor =
+    1.01 - (stem - 11.0) * 0.025 + (fruit - 70.0) * 0.0015 + (drain - 30.0) * 0.001;
+  const n_supply_daily = Number(
+    clip(cum_pn_daily * Math.max(0.7, nDemandFactor), 2.0, 50.0).toFixed(1)
+  );
+
+  const truss_dist_cm = Number(
+    clip(18.0 + (tMean - 20.0) * 0.25 + (dif - 6.0) * 0.15 - (dli - 25.0) * 0.06, 8.0, 32.0).toFixed(1)
+  );
+
+  const leaf_spad = Number(
+    clip(46.0 + (dli - 25.0) * 0.12 - Math.max(0.0, cwsi - 0.25) * 8.0 + (stem - 11.0) * 0.6, 25.0, 65.0).toFixed(1)
+  );
+
+  let leaf_posture_code = 0;
+  if (cwsi >= 0.45 || vpd >= 2.2) {
+    leaf_posture_code = 1;
+  } else if (stem <= 9.2 && dli >= 28.0) {
+    leaf_posture_code = -1;
+  }
+
+  return {
+    transpiration_daily,
+    night_dryback_pct,
+    truss_dist_cm,
+    leaf_spad,
+    cum_pn_daily,
+    n_supply_daily,
+    leaf_posture_code,
+    current_stage: normalizeSteeringStage(params.prev_stage),
+  };
+}
+
 function logGamma(z: number): number {
   const c = [
     76.18009172947146, -86.50532032941677, 24.01409824083091,

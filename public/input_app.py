@@ -1249,6 +1249,7 @@ def render_synced_slider_input(
     step: float,
     base_key: str,
     fmt: str = "%.2f",
+    on_user_change=None,
 ) -> float:
     s_key = f"{base_key}__slider"
     n_key = f"{base_key}__num"
@@ -1260,11 +1261,15 @@ def render_synced_slider_input(
 
     def _sync_from_slider():
         st.session_state[n_key] = float(st.session_state[s_key])
+        if on_user_change is not None:
+            on_user_change()
 
     def _sync_from_num():
         st.session_state[s_key] = float(
             np.clip(float(st.session_state[n_key]), float(min_val), float(max_val))
         )
+        if on_user_change is not None:
+            on_user_change()
 
     c_lbl, c_num = st.columns([1.42, 1.08], gap="small")
     with c_lbl:
@@ -1457,8 +1462,194 @@ with tab1:
         unsafe_allow_html=True,
     )
 
+    TAB1_SOURCE_SPECS = (
+        ("dli_daily", "t1_dli_daily", 0.0, 60.0, 25.0),
+        ("t_mean", "t1_t_mean", 5.0, 40.0, 20.0),
+        ("t_day", "t1_t_day", 5.0, 45.0, 23.0),
+        ("t_night", "t1_t_night", 5.0, 35.0, 17.0),
+        ("vpd_mean", "t1_vpd_mean", 0.0, 5.0, 1.3),
+        ("vpd_max", "t1_vpd_max", 0.0, 6.0, 1.8),
+        ("rh_mean", "t1_rh_mean", 20.0, 100.0, 75.0),
+        ("fruit_load", "t1_fruit_load", 0.0, 200.0, 70.0),
+        ("t_leaf", "t1_t_leaf", 5.0, 45.0, 19.0),
+        ("cwsi", "t1_cwsi", 0.0, 1.0, 0.2),
+        ("vwc", "t1_vwc", 20.0, 95.0, 60.0),
+        ("drainage_rate", "t1_drainage_rate", 0.0, 80.0, 30.0),
+        ("y_actual", "t1_y_actual", 0.0, 15.0, 3.5),
+        ("y_target", "t1_y_target", 0.0, 15.0, 3.0),
+        ("stem_diameter", "t1_stem_diameter", 4.0, 25.0, 11.0),
+        ("stem_shrinkage", "t1_stem_shrinkage", 0.0, 3.0, 0.4),
+    )
+    TAB1_STEERING_NUM_SPECS = (
+        ("transpiration_daily", "t1_transp", 0.0, 12.0, 3.59),
+        ("night_dryback_pct", "t1_dryback", 0.0, 35.0, 12.0),
+        ("truss_dist_cm", "t1_truss", 5.0, 35.0, 18.0),
+        ("leaf_spad", "t1_spad", 15.0, 75.0, 46.0),
+        ("cum_pn_daily", "t1_cpn_d", 0.0, 50.0, 19.9),
+        ("n_supply_daily", "t1_nsup", 0.0, 50.0, 20.1),
+    )
+    TAB1_STEERING_8_KEYS = (
+        "transpiration_daily",
+        "night_dryback_pct",
+        "truss_dist_cm",
+        "leaf_spad",
+        "cum_pn_daily",
+        "n_supply_daily",
+        "leaf_posture_code",
+        "current_stage",
+    )
+
+    def _compute_tab1_steering_preview(
+        dli_v: float,
+        t_mean_v: float,
+        t_day_v: float,
+        t_night_v: float,
+        vpd_mean_v: float,
+        vwc_v: float,
+        drain_v: float,
+        fruit_v: float,
+        stem_v: float,
+        cwsi_v: float,
+        prev_stage: str = "STANDBY",
+    ) -> dict:
+        dif_v = float(t_day_v) - float(t_night_v)
+        stress_f = max(0.45, 1.0 - max(0.0, float(cwsi_v) - 0.20) * 0.45)
+        transp_v = round(
+            float(np.clip((float(dli_v) * 0.11 + float(vpd_mean_v) * 0.45 + max(0.0, float(t_day_v) - 18.0) * 0.05) * stress_f, 0.5, 10.0)),
+            2,
+        )
+        dryback_v = round(
+            float(np.clip(14.0 - (float(vwc_v) - 55.0) * 0.40 + (float(drain_v) - 30.0) * 0.08 + (float(t_night_v) - 17.0) * 0.15 + (float(fruit_v) - 70.0) * 0.02, 2.0, 30.0)),
+            1,
+        )
+        temp_f = max(0.65, 1.0 - abs(float(t_mean_v) - 21.0) * 0.015)
+        pn_stress = max(0.50, 1.0 - max(0.0, float(cwsi_v) - 0.20) * 0.50)
+        cpn_d_v = round(
+            float(np.clip((float(dli_v) * 0.85 - float(vpd_mean_v) * 1.2) * temp_f * pn_stress + dif_v * 0.08, 2.0, 50.0)),
+            1,
+        )
+        n_factor = 1.01 - (float(stem_v) - 11.0) * 0.025 + (float(fruit_v) - 70.0) * 0.0015 + (float(drain_v) - 30.0) * 0.001
+        nsup_v = round(float(np.clip(cpn_d_v * max(0.70, n_factor), 2.0, 50.0)), 1)
+        truss_v = round(float(np.clip(18.0 + (float(t_mean_v) - 20.0) * 0.25 + (dif_v - 6.0) * 0.15 - (float(dli_v) - 25.0) * 0.06, 8.0, 32.0)), 1)
+        spad_v = round(float(np.clip(46.0 + (float(dli_v) - 25.0) * 0.12 - max(0.0, float(cwsi_v) - 0.25) * 8.0 + (float(stem_v) - 11.0) * 0.6, 25.0, 65.0)), 1)
+        if float(cwsi_v) >= 0.45 or float(vpd_mean_v) >= 2.2:
+            posture_v = 1
+        elif float(stem_v) <= 9.2 and float(dli_v) >= 28.0:
+            posture_v = -1
+        else:
+            posture_v = 0
+        return {
+            "transpiration_daily": transp_v,
+            "night_dryback_pct": dryback_v,
+            "truss_dist_cm": truss_v,
+            "leaf_spad": spad_v,
+            "cum_pn_daily": cpn_d_v,
+            "n_supply_daily": nsup_v,
+            "leaf_posture_code": int(posture_v),
+            "current_stage": normalize_steering_stage(prev_stage),
+        }
+
+    def _get_t1_prev_stage(z_val: str, w_val: int, df_ref: pd.DataFrame) -> str:
+        if df_ref is not None and not df_ref.empty and "zone_id" in df_ref.columns and "week_no" in df_ref.columns:
+            prev_df = df_ref[(df_ref["zone_id"] == str(z_val)) & (df_ref["week_no"] == int(w_val) - 1)]
+            if not prev_df.empty:
+                raw_st = prev_df.iloc[0].get("steering_stage")
+                if raw_st is None or (isinstance(raw_st, float) and np.isnan(raw_st)) or str(raw_st).strip() == "":
+                    raw_st = prev_df.iloc[0].get("current_stage")
+                return normalize_steering_stage(raw_st)
+        return "STANDBY"
+
+    def _recompute_tab1_steering(force_all: bool = False, prev_stage_override: str | None = None):
+        z_cur = str(st.session_state.get("t1_zone_id", "Zone_A"))
+        w_cur = int(st.session_state.get("t1_week_no", 1))
+        src_vals = {
+            col_k: float(st.session_state.get(f"{b_key}__num", d_val))
+            for col_k, b_key, _, _, d_val in TAB1_SOURCE_SPECS
+        }
+        if prev_stage_override is not None:
+            prev_st = normalize_steering_stage(prev_stage_override)
+        else:
+            prev_st = _get_t1_prev_stage(z_cur, w_cur, load_db_snapshot())
+
+        preview = _compute_tab1_steering_preview(
+            src_vals["dli_daily"],
+            src_vals["t_mean"],
+            src_vals["t_day"],
+            src_vals["t_night"],
+            src_vals["vpd_mean"],
+            src_vals["vwc"],
+            src_vals["drainage_rate"],
+            src_vals["fruit_load"],
+            src_vals["stem_diameter"],
+            src_vals["cwsi"],
+            prev_stage=prev_st,
+        )
+        overrides = st.session_state.setdefault("t1_manual_overrides", {})
+        for col_k, b_key, min_v, max_v, _ in TAB1_STEERING_NUM_SPECS:
+            if force_all or not overrides.get(col_k, False):
+                val = float(np.clip(float(preview[col_k]), float(min_v), float(max_v)))
+                st.session_state[f"{b_key}__slider"] = val
+                st.session_state[f"{b_key}__num"] = val
+        if force_all or not overrides.get("leaf_posture_code", False):
+            st.session_state["t1_posture"] = int(preview["leaf_posture_code"])
+        if force_all or not overrides.get("current_stage", False):
+            st.session_state["t1_curr_stage"] = str(preview["current_stage"])
+
+    def _sync_tab1_for_zone_week():
+        z_cur = str(st.session_state.get("t1_zone_id", "Zone_A"))
+        w_cur = max(1, min(52, int(st.session_state.get("t1_week_no", 1))))
+        st.session_state["t1_week_no"] = w_cur
+        st.session_state["t1_manual_overrides"] = {}
+        df_cur = load_db_snapshot()
+        matched_row = None
+        if df_cur is not None and not df_cur.empty and "zone_id" in df_cur.columns and "week_no" in df_cur.columns:
+            m = df_cur[(df_cur["zone_id"] == z_cur) & (df_cur["week_no"] == w_cur)]
+            if not m.empty:
+                matched_row = m.iloc[0]
+
+        prev_st = _get_t1_prev_stage(z_cur, w_cur, df_cur)
+        if matched_row is not None:
+            for col_k, b_key, min_v, max_v, d_val in TAB1_SOURCE_SPECS:
+                raw_v = matched_row.get(col_k)
+                v_num = float(raw_v) if pd.notna(raw_v) else float(d_val)
+                v_clamped = float(np.clip(v_num, float(min_v), float(max_v)))
+                st.session_state[f"{b_key}__slider"] = v_clamped
+                st.session_state[f"{b_key}__num"] = v_clamped
+            row_stage = matched_row.get("current_stage")
+            use_stage = (
+                normalize_steering_stage(row_stage)
+                if row_stage is not None and not (isinstance(row_stage, float) and np.isnan(row_stage)) and str(row_stage).strip() != ""
+                else prev_st
+            )
+            _recompute_tab1_steering(force_all=True, prev_stage_override=use_stage)
+            for col_k, b_key, min_v, max_v, _ in TAB1_STEERING_NUM_SPECS:
+                raw_sv = matched_row.get(col_k)
+                if pd.notna(raw_sv):
+                    sv_clamped = float(np.clip(float(raw_sv), float(min_v), float(max_v)))
+                    st.session_state[f"{b_key}__slider"] = sv_clamped
+                    st.session_state[f"{b_key}__num"] = sv_clamped
+            raw_pos = matched_row.get("leaf_posture_code")
+            if pd.notna(raw_pos):
+                st.session_state["t1_posture"] = int(normalize_leaf_posture_code(raw_pos))
+        else:
+            for _, b_key, min_v, max_v, d_val in TAB1_SOURCE_SPECS:
+                if f"{b_key}__num" not in st.session_state:
+                    init_v = float(np.clip(float(d_val), float(min_v), float(max_v)))
+                    st.session_state[f"{b_key}__slider"] = init_v
+                    st.session_state[f"{b_key}__num"] = init_v
+            _recompute_tab1_steering(force_all=True, prev_stage_override=prev_st)
+
+    def _on_t1_source_change():
+        _recompute_tab1_steering(force_all=False)
+
+    def _make_t1_override_cb(field_name: str):
+        def _cb():
+            overrides = st.session_state.setdefault("t1_manual_overrides", {})
+            overrides[field_name] = True
+        return _cb
+
     with st.container():
-        st.caption("🎛️ 각 지표의 레인지 슬라이더를 움직이거나 우측 숫자 입력·스테퍼(-/+)를 조정하면 두 값이 실시간으로 동기화됩니다.")
+        st.caption("🎛️ 각 지표의 레인지 슬라이더를 움직이거나 우측 숫자 입력·스테퍼(-/+)를 조정하면 두 값이 실시간으로 동기화되며, 원천 입력 변경 시 하단 4.2 생육 조향 실측 지표가 자동 연산됩니다.")
         col1, col2, col3 = st.columns(3, gap="large")
         zone_options = ["Zone_A", "Zone_B", "Zone_C", "Zone_D", "Zone_E"]
         if "t1_zone_id" not in st.session_state or st.session_state["t1_zone_id"] not in zone_options:
@@ -1469,54 +1660,116 @@ with tab1:
             )
         if "t1_week_no" not in st.session_state:
             st.session_state["t1_week_no"] = max(1, min(52, int(st.session_state["active_week_no"])))
+        if "t1_manual_overrides" not in st.session_state:
+            st.session_state["t1_manual_overrides"] = {}
+        if not st.session_state.get("t1_initialized"):
+            _sync_tab1_for_zone_week()
+            st.session_state["t1_initialized"] = True
+
         with col1:
             st.markdown('<div class="sf-group-label">🌡️ 구역 · 주차 · 광/온도 환경</div>', unsafe_allow_html=True)
-            zone_id = st.selectbox("구역", zone_options, key="t1_zone_id")
-            week_no = int(st.number_input("주차", min_value=1, max_value=52, step=1, key="t1_week_no"))
-            dli_daily = render_synced_slider_input("일일 DLI (mol/m²/d)", 0.0, 60.0, 25.0, 0.1, "t1_dli_daily", "%.1f")
-            t_mean = render_synced_slider_input("24시간 평균온도 (°C)", 5.0, 40.0, 20.0, 0.1, "t1_t_mean", "%.1f")
-            t_day = render_synced_slider_input("주간온도 (°C)", 5.0, 45.0, 23.0, 0.1, "t1_t_day", "%.1f")
-            t_night = render_synced_slider_input("야간온도 (°C)", 5.0, 35.0, 17.0, 0.1, "t1_t_night", "%.1f")
+            zone_id = st.selectbox("구역", zone_options, key="t1_zone_id", on_change=_sync_tab1_for_zone_week)
+            week_no = int(st.number_input("주차", min_value=1, max_value=52, step=1, key="t1_week_no", on_change=_sync_tab1_for_zone_week))
+            dli_daily = render_synced_slider_input("일일 DLI (mol/m²/d)", 0.0, 60.0, 25.0, 0.1, "t1_dli_daily", "%.1f", on_user_change=_on_t1_source_change)
+            t_mean = render_synced_slider_input("24시간 평균온도 (°C)", 5.0, 40.0, 20.0, 0.1, "t1_t_mean", "%.1f", on_user_change=_on_t1_source_change)
+            t_day = render_synced_slider_input("주간온도 (°C)", 5.0, 45.0, 23.0, 0.1, "t1_t_day", "%.1f", on_user_change=_on_t1_source_change)
+            t_night = render_synced_slider_input("야간온도 (°C)", 5.0, 35.0, 17.0, 0.1, "t1_t_night", "%.1f", on_user_change=_on_t1_source_change)
         with col2:
             st.markdown('<div class="sf-group-label">🌿 대기 수분 · 작물 생육 지표</div>', unsafe_allow_html=True)
-            vpd_mean = render_synced_slider_input("평균 VPD (kPa)", 0.0, 5.0, 1.3, 0.05, "t1_vpd_mean", "%.2f")
-            vpd_max = render_synced_slider_input("최고 VPD max (kPa)", 0.0, 6.0, 1.8, 0.05, "t1_vpd_max", "%.2f")
-            rh_mean = render_synced_slider_input("평균 상대습도 (%)", 20.0, 100.0, 75.0, 0.5, "t1_rh_mean", "%.1f")
-            fruit_load = render_synced_slider_input("착과수 (개/m²)", 0.0, 200.0, 70.0, 1.0, "t1_fruit_load", "%.0f")
-            t_leaf = render_synced_slider_input("작물 엽온 (°C)", 5.0, 45.0, 19.0, 0.1, "t1_t_leaf", "%.1f")
-            cwsi = render_synced_slider_input("수분 스트레스 지수 (CWSI)", 0.0, 1.0, 0.2, 0.01, "t1_cwsi", "%.2f")
+            vpd_mean = render_synced_slider_input("평균 VPD (kPa)", 0.0, 5.0, 1.3, 0.05, "t1_vpd_mean", "%.2f", on_user_change=_on_t1_source_change)
+            vpd_max = render_synced_slider_input("최고 VPD max (kPa)", 0.0, 6.0, 1.8, 0.05, "t1_vpd_max", "%.2f", on_user_change=_on_t1_source_change)
+            rh_mean = render_synced_slider_input("평균 상대습도 (%)", 20.0, 100.0, 75.0, 0.5, "t1_rh_mean", "%.1f", on_user_change=_on_t1_source_change)
+            fruit_load = render_synced_slider_input("착과수 (개/m²)", 0.0, 200.0, 70.0, 1.0, "t1_fruit_load", "%.0f", on_user_change=_on_t1_source_change)
+            t_leaf = render_synced_slider_input("작물 엽온 (°C)", 5.0, 45.0, 19.0, 0.1, "t1_t_leaf", "%.1f", on_user_change=_on_t1_source_change)
+            cwsi = render_synced_slider_input("수분 스트레스 지수 (CWSI)", 0.0, 1.0, 0.2, 0.01, "t1_cwsi", "%.2f", on_user_change=_on_t1_source_change)
         with col3:
             st.markdown('<div class="sf-group-label">💧 근권 배액 · 줄기 · 수확량</div>', unsafe_allow_html=True)
-            vwc = render_synced_slider_input("슬래브 수분함량 VWC (%)", 20.0, 95.0, 60.0, 0.5, "t1_vwc", "%.1f")
-            drainage_rate = render_synced_slider_input("배액율 (%)", 0.0, 80.0, 30.0, 0.5, "t1_drainage_rate", "%.1f")
-            y_actual = render_synced_slider_input("실제수확량 (kg/m²)", 0.0, 15.0, 3.5, 0.05, "t1_y_actual", "%.2f")
-            y_target = render_synced_slider_input("목표수확량 (kg/m²)", 0.0, 15.0, 3.0, 0.05, "t1_y_target", "%.2f")
-            stem_diameter = render_synced_slider_input("줄기직경 (mm)", 4.0, 25.0, 11.0, 0.1, "t1_stem_diameter", "%.1f")
-            stem_shrinkage = render_synced_slider_input("줄기 수축량 (mm)", 0.0, 3.0, 0.4, 0.05, "t1_stem_shrinkage", "%.2f")
+            vwc = render_synced_slider_input("슬래브 수분함량 VWC (%)", 20.0, 95.0, 60.0, 0.5, "t1_vwc", "%.1f", on_user_change=_on_t1_source_change)
+            drainage_rate = render_synced_slider_input("배액율 (%)", 0.0, 80.0, 30.0, 0.5, "t1_drainage_rate", "%.1f", on_user_change=_on_t1_source_change)
+            y_actual = render_synced_slider_input("실제수확량 (kg/m²)", 0.0, 15.0, 3.5, 0.05, "t1_y_actual", "%.2f", on_user_change=_on_t1_source_change)
+            y_target = render_synced_slider_input("목표수확량 (kg/m²)", 0.0, 15.0, 3.0, 0.05, "t1_y_target", "%.2f", on_user_change=_on_t1_source_change)
+            stem_diameter = render_synced_slider_input("줄기직경 (mm)", 4.0, 25.0, 11.0, 0.1, "t1_stem_diameter", "%.1f", on_user_change=_on_t1_source_change)
+            stem_shrinkage = render_synced_slider_input("줄기 수축량 (mm)", 0.0, 3.0, 0.4, 0.05, "t1_stem_shrinkage", "%.2f", on_user_change=_on_t1_source_change)
 
-        with st.expander("🌱 4.2 생육 조향 실측 지표 (8종 · 기본값 자동 적용)", expanded=False):
+        t1_overrides = st.session_state.get("t1_manual_overrides", {})
+        manual_cnt = sum(1 for k in TAB1_STEERING_8_KEYS if t1_overrides.get(k, False))
+        prev_transp_disp = float(st.session_state.get("t1_transp__num", 3.59))
+        prev_dryback_disp = float(st.session_state.get("t1_dryback__num", 12.0))
+        prev_cpn_disp = float(st.session_state.get("t1_cpn_d__num", 19.9))
+        prev_nsup_disp = float(st.session_state.get("t1_nsup__num", 20.1))
+
+        st_bar_c1, st_bar_c2 = st.columns([3.1, 1.1], gap="small")
+        with st_bar_c1:
+            mode_badge = (
+                f"<span style='background:#fffbeb;color:#92400e;border:1px solid #fde68a;border-radius:6px;padding:0.15rem 0.5rem;font-weight:700;'>수동 고정 {manual_cnt}개 · 나머지 자동연동</span>"
+                if manual_cnt > 0
+                else "<span style='background:#eff6ff;color:#1d4ed8;border:1px solid #bfdbfe;border-radius:6px;padding:0.15rem 0.5rem;font-weight:700;'>전체 실시간 자동연동</span>"
+            )
+            st.markdown(
+                f"<div style='background:#f8fafc;border:1px solid #bfdbfe;border-radius:10px;padding:0.45rem 0.75rem;font-size:0.78rem;color:#334155;display:flex;flex-wrap:wrap;align-items:center;gap:0.45rem;'>"
+                f"<strong style='color:#1e3a8a;'>🌱 4.2 실측 실시간 반영:</strong> "
+                f"<code>증산 {prev_transp_disp:.2f}</code> · <code>드라이백 {prev_dryback_disp:.1f}%</code> · "
+                f"<code>일일Pn {prev_cpn_disp:.1f}</code> · <code>질소 {prev_nsup_disp:.1f}</code> "
+                f"{mode_badge}</div>",
+                unsafe_allow_html=True,
+            )
+        with st_bar_c2:
+            if st.button("🔄 실시간 자동 연산값 적용/초기화", key="t1_reset_steering_auto_btn", use_container_width=True):
+                st.session_state["t1_manual_overrides"] = {}
+                _recompute_tab1_steering(force_all=True)
+                st.rerun()
+
+        with st.expander("🌱 4.2 생육 조향 실측 지표 (8종 · 실시간 자동 연산 연동)", expanded=False):
             st_c1, st_c2, st_c3 = st.columns(3, gap="large")
             with st_c1:
-                in1_transp = render_synced_slider_input("일일 증산량 transpiration_daily (L/m²/d)", 0.0, 12.0, 3.60, 0.1, "t1_transp", "%.2f")
-                in1_dryback = render_synced_slider_input("야간 드라이백 night_dryback_pct (%)", 0.0, 35.0, 12.0, 0.5, "t1_dryback", "%.1f")
-                in1_truss = render_synced_slider_input("개화화방 거리 truss_dist_cm (cm)", 5.0, 35.0, 18.0, 0.5, "t1_truss", "%.1f")
+                in1_transp = render_synced_slider_input(
+                    f"일일 증산량 transpiration_daily (L/m²/d){' [수동]' if t1_overrides.get('transpiration_daily') else ''}",
+                    0.0, 12.0, 3.59, 0.05, "t1_transp", "%.2f",
+                    on_user_change=_make_t1_override_cb("transpiration_daily"),
+                )
+                in1_dryback = render_synced_slider_input(
+                    f"야간 드라이백 night_dryback_pct (%){' [수동]' if t1_overrides.get('night_dryback_pct') else ''}",
+                    0.0, 35.0, 12.0, 0.5, "t1_dryback", "%.1f",
+                    on_user_change=_make_t1_override_cb("night_dryback_pct"),
+                )
+                in1_truss = render_synced_slider_input(
+                    f"개화화방 거리 truss_dist_cm (cm){' [수동]' if t1_overrides.get('truss_dist_cm') else ''}",
+                    5.0, 35.0, 18.0, 0.5, "t1_truss", "%.1f",
+                    on_user_change=_make_t1_override_cb("truss_dist_cm"),
+                )
             with st_c2:
-                in1_spad = render_synced_slider_input("엽색 SPAD (leaf_spad)", 15.0, 75.0, 46.0, 0.5, "t1_spad", "%.1f")
-                in1_cpn_d = render_synced_slider_input("일일 순광합성 적산 cum_pn_daily", 0.0, 50.0, 20.0, 0.5, "t1_cpn_d", "%.1f")
-                in1_nsup = render_synced_slider_input("일일 질소 공급량 n_supply_daily", 0.0, 50.0, 20.0, 0.5, "t1_nsup", "%.1f")
+                in1_spad = render_synced_slider_input(
+                    f"엽색 SPAD (leaf_spad){' [수동]' if t1_overrides.get('leaf_spad') else ''}",
+                    15.0, 75.0, 46.0, 0.5, "t1_spad", "%.1f",
+                    on_user_change=_make_t1_override_cb("leaf_spad"),
+                )
+                in1_cpn_d = render_synced_slider_input(
+                    f"일일 순광합성 적산 cum_pn_daily{' [수동]' if t1_overrides.get('cum_pn_daily') else ''}",
+                    0.0, 50.0, 19.9, 0.5, "t1_cpn_d", "%.1f",
+                    on_user_change=_make_t1_override_cb("cum_pn_daily"),
+                )
+                in1_nsup = render_synced_slider_input(
+                    f"일일 질소 공급량 n_supply_daily{' [수동]' if t1_overrides.get('n_supply_daily') else ''}",
+                    0.0, 50.0, 20.1, 0.5, "t1_nsup", "%.1f",
+                    on_user_change=_make_t1_override_cb("n_supply_daily"),
+                )
             with st_c3:
+                if "t1_posture" not in st.session_state:
+                    st.session_state["t1_posture"] = 0
                 in1_posture = st.selectbox(
-                    "상부 엽자세 leaf_posture_code",
+                    f"상부 엽자세 leaf_posture_code{' [수동]' if t1_overrides.get('leaf_posture_code') else ''}",
                     options=[0, -1, 1],
-                    index=0,
                     format_func=lambda v: {0: "STANDBY/O(수평 · 0)", -1: "UP(상향 · -1)", 1: "DOWN(하향 · +1)"}[v],
                     key="t1_posture",
+                    on_change=_make_t1_override_cb("leaf_posture_code"),
                 )
+                if "t1_curr_stage" not in st.session_state or st.session_state["t1_curr_stage"] not in VALID_STEERING_STAGES:
+                    st.session_state["t1_curr_stage"] = "STANDBY"
                 in1_curr_stage = st.selectbox(
-                    "이전 조향 단계 current_stage",
+                    f"이전 조향 단계 current_stage{' [수동]' if t1_overrides.get('current_stage') else ''}",
                     options=list(VALID_STEERING_STAGES),
-                    index=0,
                     key="t1_curr_stage",
+                    on_change=_make_t1_override_cb("current_stage"),
                 )
 
         st.markdown("<div style='height:0.5rem;'></div>", unsafe_allow_html=True)
