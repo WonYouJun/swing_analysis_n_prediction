@@ -301,7 +301,6 @@ export default function App() {
   const [rThreshold, setRThreshold] = useState<number>(0.4);
   const [pThreshold, setPThreshold] = useState<number>(0.05);
   const [diagExecuted, setDiagExecuted] = useState<boolean>(true);
-  const [diagSelectedMicroFactor, setDiagSelectedMicroFactor] = useState<string>('');
 
   // Tab 7 (was Tab 6) ML prediction state
   const [mlZone, setMlZone] = useState<string>('Zone_A');
@@ -3466,78 +3465,54 @@ export default function App() {
                           )}
                         </div>
 
-                        {/* Stage 2 Micro (Per-factor detail selector) */}
+                        {/* Stage 2 Quick Driver Summary (beside Stage 1 Macro) */}
                         {diagResults.hasSignificantFactor && diagResults.topFactor ? (
-                          (() => {
-                            const activeFactor =
-                              diagResults.sigCandidates.find(
-                                (c) => c.key === diagSelectedMicroFactor
-                              ) ?? diagResults.topFactor;
-                            const detailMicroList =
-                              diagResults.microByFactor[activeFactor.key] ?? diagResults.microCorr;
-                            return (
-                              <div className="space-y-3">
-                                <div className="bg-[#eff6ff] text-[#0f172a] px-3 py-2 rounded-lg text-xs font-bold">
-                                  [2단계] Micro 원인 추적 — 개별 유의미 인자 상세 ({activeFactor.label} vs 원천 센서)
-                                </div>
-                                <label className="block space-y-1">
-                                  <span className="text-[11px] font-bold text-[#475569]">
-                                    상세 추적할 1단계 유의미 인자 선택 (총 {diagResults.sigCandidates.length}개 모두 2단계 연산 완료)
-                                  </span>
-                                  <select
-                                    value={activeFactor.key}
-                                    onChange={(e) => setDiagSelectedMicroFactor(e.target.value)}
-                                    className="w-full px-3 py-2 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-xs font-semibold text-[#0f172a] focus:outline-none focus:ring-2 focus:ring-[#2563eb]"
-                                  >
-                                    {diagResults.sigCandidates.map((sf) => (
-                                      <option key={sf.key} value={sf.key}>
-                                        {sf.label} (r = {sf.r.toFixed(4)}, p = {sf.pValue.toFixed(4)})
-                                      </option>
-                                    ))}
-                                  </select>
-                                </label>
-                                <div className="overflow-x-auto border border-[#e2e8f0] rounded-xl">
-                                  <table className="w-full text-xs">
-                                    <thead className="bg-[#f1f5f9] text-[#0f172a]">
-                                      <tr>
-                                        <th className="px-3 py-2 text-left font-bold">원천 센서 설명</th>
-                                        <th className="px-3 py-2 text-right font-bold">
-                                          Correlation (r) with {activeFactor.key}
-                                        </th>
-                                        <th className="px-3 py-2 text-right font-bold">p-value</th>
-                                        <th className="px-3 py-2 text-center font-bold">유의성</th>
+                          <div className="space-y-3">
+                            <div className="bg-[#eff6ff] text-[#0f172a] px-3 py-2 rounded-lg text-xs font-bold">
+                              [2단계 요약] 유의미 인자별 최상위 원천 센서 매칭 ({diagResults.sigCandidates.length}개 전체 연산 완료)
+                            </div>
+                            <div className="overflow-x-auto border border-[#e2e8f0] rounded-xl">
+                              <table className="w-full text-xs">
+                                <thead className="bg-[#f1f5f9] text-[#0f172a]">
+                                  <tr>
+                                    <th className="px-3 py-2 text-left font-bold">1단계 유의미 인자</th>
+                                    <th className="px-3 py-2 text-right font-bold">Macro (r)</th>
+                                    <th className="px-3 py-2 text-left font-bold">최대 상관 원천 센서</th>
+                                    <th className="px-3 py-2 text-right font-bold">Micro (r / p)</th>
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-[#f1f5f9] tabular-nums">
+                                  {diagResults.sigCandidates.map((sf, idx) => {
+                                    const sfMicros = diagResults.microByFactor[sf.key] ?? [];
+                                    const bestMicro = sfMicros.length
+                                      ? sfMicros.reduce((b, cur) => (cur.absR > b.absR ? cur : b))
+                                      : null;
+                                    return (
+                                      <tr key={sf.key} className={idx === 0 ? 'bg-[#eff6ff] font-semibold' : 'hover:bg-[#f8fafc]'}>
+                                        <td className="px-3 py-2 text-left text-[#0f172a]">
+                                          #{idx + 1} {sf.label}
+                                        </td>
+                                        <td className="px-3 py-2 text-right font-mono-num">
+                                          {sf.r.toFixed(4)}
+                                        </td>
+                                        <td className="px-3 py-2 text-left text-[#1d4ed8] font-semibold">
+                                          {bestMicro ? bestMicro.label : '-'}
+                                        </td>
+                                        <td className="px-3 py-2 text-right font-mono-num">
+                                          {bestMicro
+                                            ? `${bestMicro.r.toFixed(4)} (p=${bestMicro.pValue.toFixed(4)})`
+                                            : '-'}
+                                        </td>
                                       </tr>
-                                    </thead>
-                                    <tbody className="divide-y divide-[#f1f5f9] tabular-nums">
-                                      {detailMicroList.map((item) => (
-                                        <tr
-                                          key={item.key}
-                                          className={item.isSignificant ? 'bg-[#eff6ff]/70 font-semibold' : 'hover:bg-[#f8fafc]'}
-                                        >
-                                          <td className="px-3 py-2 text-left text-[#0f172a]">
-                                            {item.label}
-                                          </td>
-                                          <td className="px-3 py-2 text-right font-mono-num">
-                                            {item.r.toFixed(4)}
-                                          </td>
-                                          <td className="px-3 py-2 text-right font-mono-num">
-                                            {item.pValue.toFixed(4)}
-                                          </td>
-                                          <td className="px-3 py-2 text-center">
-                                            {item.isSignificant ? (
-                                              <span className="text-[#1d4ed8] font-bold">✅ 유의미</span>
-                                            ) : (
-                                              <span className="text-[#64748b]">⚪ 미달</span>
-                                            )}
-                                          </td>
-                                        </tr>
-                                      ))}
-                                    </tbody>
-                                  </table>
-                                </div>
-                              </div>
-                            );
-                          })()
+                                    );
+                                  })}
+                                </tbody>
+                              </table>
+                            </div>
+                            <p className="text-[11px] text-[#475569] px-1">
+                              아래 교차 비교 매트릭스와 인자별 전체 펼침 상세 표에서 모든 원천 센서 상관계수를 한눈에 비교할 수 있습니다.
+                            </p>
+                          </div>
                         ) : (
                           <div className="space-y-3">
                             <div className="bg-[#eff6ff] text-[#0f172a] px-3 py-2 rounded-lg text-xs font-bold">
@@ -3558,6 +3533,168 @@ export default function App() {
                           </div>
                         )}
                       </div>
+
+                      {/* Stage 2 Cross-Comparison Matrix (Source Sensor x All Significant Stage-1 Factors) */}
+                      {diagResults.hasSignificantFactor && diagResults.commonMicroSummary.length > 0 && (
+                        <div className="space-y-3 pt-2">
+                          <div className="bg-[#eff6ff] text-[#0f172a] px-3.5 py-2.5 rounded-lg text-xs font-bold flex flex-wrap items-center justify-between gap-2 border border-[#bfdbfe]">
+                            <span>
+                              [2단계 교차 매트릭스] 원천 센서 × 1단계 유의미 인자 전체 가로 비교 ({diagResults.sigCandidates.length}종)
+                            </span>
+                            <span className="text-[11px] font-semibold text-[#1d4ed8]">
+                              셀 표기: 상관계수 r · p-value · 유의성(✅ |r|≥{rThreshold.toFixed(2)} &amp; p&lt;{pThreshold.toFixed(2)})
+                            </span>
+                          </div>
+                          <div className="overflow-x-auto border border-[#e2e8f0] rounded-xl">
+                            <table className="w-full text-xs">
+                              <thead className="bg-[#f1f5f9] text-[#0f172a]">
+                                <tr>
+                                  <th className="px-3 py-2 text-left font-bold whitespace-nowrap">
+                                    원천 센서 설명
+                                  </th>
+                                  {diagResults.sigCandidates.map((sf, idx) => (
+                                    <th key={sf.key} className="px-3 py-2 text-center font-bold min-w-[140px]">
+                                      <div>#{idx + 1} {sf.label}</div>
+                                      <div className="text-[10px] font-normal text-[#475569] font-mono-num">
+                                        {sf.key} (Macro r={sf.r.toFixed(3)})
+                                      </div>
+                                    </th>
+                                  ))}
+                                  <th className="px-3 py-2 text-center font-bold whitespace-nowrap">
+                                    유의 인자 수
+                                  </th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-[#f1f5f9] tabular-nums">
+                                {diagResults.commonMicroSummary.map((sensorRow) => (
+                                  <tr key={sensorRow.key} className="hover:bg-[#f8fafc]">
+                                    <td className="px-3 py-2 text-left text-[#0f172a] font-medium whitespace-nowrap">
+                                      {sensorRow.label}{' '}
+                                      <span className="text-[10px] text-[#64748b] font-mono-num">
+                                        ({sensorRow.key})
+                                      </span>
+                                    </td>
+                                    {diagResults.sigCandidates.map((sf) => {
+                                      const cell = (diagResults.microByFactor[sf.key] ?? []).find(
+                                        (m) => m.key === sensorRow.key
+                                      );
+                                      if (!cell) {
+                                        return (
+                                          <td key={sf.key} className="px-3 py-2 text-center text-[#64748b]">
+                                            -
+                                          </td>
+                                        );
+                                      }
+                                      return (
+                                        <td
+                                          key={sf.key}
+                                          className={`px-3 py-2 text-center ${
+                                            cell.isSignificant ? 'bg-[#eff6ff]' : ''
+                                          }`}
+                                        >
+                                          <div
+                                            className={`font-mono-num ${
+                                              cell.isSignificant
+                                                ? 'font-bold text-[#1d4ed8]'
+                                                : 'text-[#475569]'
+                                            }`}
+                                          >
+                                            {cell.isSignificant ? '✅' : '⚪'} r = {cell.r.toFixed(4)}
+                                          </div>
+                                          <div className="text-[10px] text-[#64748b] font-mono-num">
+                                            p = {cell.pValue.toFixed(4)}
+                                          </div>
+                                        </td>
+                                      );
+                                    })}
+                                    <td className="px-3 py-2 text-center font-mono-num font-bold text-[#1d4ed8] whitespace-nowrap">
+                                      {sensorRow.affectedCount} / {sensorRow.totalSig}
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Stage 2 All Significant Factors Expanded Details */}
+                      {diagResults.hasSignificantFactor && diagResults.sigCandidates.length > 0 && (
+                        <div className="space-y-3 pt-2">
+                          <div className="bg-[#eff6ff] text-[#0f172a] px-3.5 py-2.5 rounded-lg text-xs font-bold flex flex-wrap items-center justify-between gap-2 border border-[#bfdbfe]">
+                            <span>
+                              [2단계 전체 상세] 1단계 유의미 인자별 원천 센서 상관분석 전체 ({diagResults.sigCandidates.length}종 모두 펼침)
+                            </span>
+                            <span className="text-[11px] font-semibold text-[#1d4ed8]">
+                              모든 유의미 인자의 원천 센서별 r · p-value · 유의성 동시 표시
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                            {diagResults.sigCandidates.map((sf, idx) => {
+                              const detailList = diagResults.microByFactor[sf.key] ?? [];
+                              return (
+                                <div
+                                  key={sf.key}
+                                  className="border border-[#cbd5e1] rounded-xl overflow-hidden bg-white"
+                                >
+                                  <div className="bg-[#f8fafc] border-b border-[#e2e8f0] px-3.5 py-2 flex flex-wrap items-center justify-between gap-2">
+                                    <span className="text-xs font-bold text-[#0f172a]">
+                                      #{idx + 1} {sf.label}{' '}
+                                      <span className="font-mono-num text-[11px] text-[#64748b]">
+                                        ({sf.key})
+                                      </span>
+                                    </span>
+                                    <span className="text-[11px] font-mono-num font-semibold text-[#1d4ed8]">
+                                      1단계 r = {sf.r.toFixed(4)} · p = {sf.pValue.toFixed(4)}
+                                    </span>
+                                  </div>
+                                  <div className="overflow-x-auto">
+                                    <table className="w-full text-xs">
+                                      <thead className="bg-[#f1f5f9] text-[#0f172a]">
+                                        <tr>
+                                          <th className="px-3 py-1.5 text-left font-bold">원천 센서 설명</th>
+                                          <th className="px-3 py-1.5 text-right font-bold">r</th>
+                                          <th className="px-3 py-1.5 text-right font-bold">p-value</th>
+                                          <th className="px-3 py-1.5 text-center font-bold">유의성</th>
+                                        </tr>
+                                      </thead>
+                                      <tbody className="divide-y divide-[#f1f5f9] tabular-nums">
+                                        {detailList.map((item) => (
+                                          <tr
+                                            key={item.key}
+                                            className={
+                                              item.isSignificant
+                                                ? 'bg-[#eff6ff]/70 font-semibold'
+                                                : 'hover:bg-[#f8fafc]'
+                                            }
+                                          >
+                                            <td className="px-3 py-1.5 text-left text-[#0f172a]">
+                                              {item.label}
+                                            </td>
+                                            <td className="px-3 py-1.5 text-right font-mono-num">
+                                              {item.r.toFixed(4)}
+                                            </td>
+                                            <td className="px-3 py-1.5 text-right font-mono-num">
+                                              {item.pValue.toFixed(4)}
+                                            </td>
+                                            <td className="px-3 py-1.5 text-center">
+                                              {item.isSignificant ? (
+                                                <span className="text-[#1d4ed8] font-bold">✅ 유의미</span>
+                                              ) : (
+                                                <span className="text-[#64748b]">⚪ 미달</span>
+                                              )}
+                                            </td>
+                                          </tr>
+                                        ))}
+                                      </tbody>
+                                    </table>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
 
                       {/* Common Root-Cause Source Sensor Synthesis Section */}
                       {diagResults.hasSignificantFactor && diagResults.commonMicroSummary.length > 0 && (

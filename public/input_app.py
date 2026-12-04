@@ -3192,41 +3192,33 @@ with tab6:
                                 top_micro_name = ""
                                 top_micro_r = 0.0
                                 if has_significant_factor and best_rec is not None:
-                                    sig_keys = [rec["var_key"] for rec in sig_candidates]
-                                    sig_label_map = {
-                                        rec["var_key"]: f"{rec['핵심 인자 설명']} (r = {rec['_r']:.4f}, p = {rec['_p']:.4f})"
-                                        for rec in sig_candidates
-                                    }
-                                    if st.session_state.get("tab6_micro_factor_select") not in sig_keys:
-                                        st.session_state["tab6_micro_factor_select"] = sig_keys[0]
-                                    sel_micro_factor = st.selectbox(
-                                        f"상세 추적할 1단계 유의미 인자 선택 (총 {len(sig_keys)}개 모두 2단계 연산 완료)",
-                                        options=sig_keys,
-                                        format_func=lambda k: sig_label_map.get(k, k),
-                                        key="tab6_micro_factor_select",
-                                    )
-                                    sel_factor_name = FACTOR_LABELS.get(sel_micro_factor, sel_micro_factor)
-                                    st.markdown(
-                                        f'<div class="sf-group-label">[2단계] Micro 원인 추적 — 개별 유의미 인자 상세 ({sel_factor_name} vs 원천 센서)</div>',
-                                        unsafe_allow_html=True,
-                                    )
-                                    detail_rows = micro_by_factor.get(sel_micro_factor, [])
                                     top_factor_micro = micro_by_factor.get(best_rec["var_key"], [])
                                     if top_factor_micro:
                                         best_micro = max(top_factor_micro, key=lambda rec: rec["abs_r"])
                                         top_micro_name = best_micro["원천 센서 설명"]
                                         top_micro_r = best_micro["r"]
 
-                                    micro_df = pd.DataFrame([
-                                        {
-                                            "원천 센서 설명": it["원천 센서 설명"],
-                                            f"Correlation (r) with {sel_micro_factor}": round(it["r"], 4),
-                                            "p-value": round(it["p_val"], 4),
-                                            "유의성": "✅ 유의미" if it["is_sig"] else "⚪ 미달",
-                                        }
-                                        for it in detail_rows
-                                    ])
-                                    st.dataframe(micro_df, use_container_width=True, hide_index=True)
+                                    st.markdown(
+                                        f'<div class="sf-group-label">[2단계 요약] 유의미 인자별 최상위 원천 센서 매칭 ({len(sig_candidates)}개 전체 연산 완료)</div>',
+                                        unsafe_allow_html=True,
+                                    )
+                                    summary_rows = []
+                                    for idx, sf_rec in enumerate(sig_candidates):
+                                        sf_micros = micro_by_factor.get(sf_rec["var_key"], [])
+                                        best_m = max(sf_micros, key=lambda rec: rec["abs_r"]) if sf_micros else None
+                                        summary_rows.append({
+                                            "1단계 유의미 인자": f"#{idx + 1} {sf_rec['핵심 인자 설명']}",
+                                            "Macro (r)": round(sf_rec["_r"], 4),
+                                            "최대 상관 원천 센서": best_m["원천 센서 설명"] if best_m else "-",
+                                            "Micro (r / p)": (
+                                                f"{best_m['r']:.4f} (p={best_m['p_val']:.4f})"
+                                                if best_m else "-"
+                                            ),
+                                        })
+                                    st.dataframe(pd.DataFrame(summary_rows), use_container_width=True, hide_index=True)
+                                    st.caption(
+                                        "아래 교차 비교 매트릭스와 인자별 전체 펼침 상세 표에서 모든 원천 센서 상관계수를 한눈에 비교할 수 있습니다."
+                                    )
                                 else:
                                     st.markdown('<div class="sf-group-label">[2단계] Micro 원인 추적 (실행 보류)</div>', unsafe_allow_html=True)
                                     st.info(
@@ -3235,6 +3227,85 @@ with tab6:
                                         f"(`|r| ≥ {r_threshold:.2f}` 및 `p < {p_threshold:.2f}`)을 충족하는 지배적 인자가 없어, "
                                         "노이즈 기반의 2단계 Micro 추적 및 7주 시차 리드타임 인사이트 생성을 중단했습니다."
                                     )
+
+                            if has_significant_factor and best_rec is not None and common_micro_summary:
+                                st.markdown("<div style='height:0.5rem;'></div>", unsafe_allow_html=True)
+                                st.markdown(
+                                    f'<div class="sf-group-label">📊 [2단계 교차 매트릭스] 원천 센서 × 1단계 유의미 인자 전체 가로 비교 ({len(sig_candidates)}종 · ✅ |r|≥{r_threshold:.2f} &amp; p&lt;{p_threshold:.2f})</div>',
+                                    unsafe_allow_html=True,
+                                )
+                                matrix_rows = []
+                                factor_col_names = [
+                                    f"#{idx + 1} {sf_rec['핵심 인자 설명']} (r={sf_rec['_r']:.3f})"
+                                    for idx, sf_rec in enumerate(sig_candidates)
+                                ]
+                                for sensor_row in common_micro_summary:
+                                    m_key = sensor_row["var_key"]
+                                    row_dict = {
+                                        "원천 센서 설명": f"{sensor_row['label']} ({m_key})",
+                                    }
+                                    for sf_rec, col_name in zip(sig_candidates, factor_col_names):
+                                        sf_micros = micro_by_factor.get(sf_rec["var_key"], [])
+                                        cell = next((it for it in sf_micros if it["var_key"] == m_key), None)
+                                        if cell is not None:
+                                            badge = "✅" if cell["is_sig"] else "⚪"
+                                            row_dict[col_name] = f"{badge} r={cell['r']:.4f} (p={cell['p_val']:.4f})"
+                                        else:
+                                            row_dict[col_name] = "-"
+                                    row_dict["유의 인자 수"] = f"{sensor_row['affected_count']} / {sensor_row['total_sig']}"
+                                    matrix_rows.append(row_dict)
+
+                                matrix_df = pd.DataFrame(matrix_rows)
+
+                                def _highlight_matrix_col(col):
+                                    if col.name in factor_col_names:
+                                        return [
+                                            "background-color: #eff6ff; color: #1d4ed8; font-weight: 600;"
+                                            if isinstance(v, str) and v.startswith("✅")
+                                            else ""
+                                            for v in col
+                                        ]
+                                    return ["" for _ in col]
+
+                                try:
+                                    styled_matrix = matrix_df.style.apply(_highlight_matrix_col, axis=0)
+                                    st.dataframe(styled_matrix, use_container_width=True, hide_index=True)
+                                except Exception:
+                                    st.dataframe(matrix_df, use_container_width=True, hide_index=True)
+
+                                st.markdown("<div style='height:0.5rem;'></div>", unsafe_allow_html=True)
+                                st.markdown(
+                                    f'<div class="sf-group-label">🔍 [2단계 전체 상세] 1단계 유의미 인자별 원천 센서 상관분석 전체 ({len(sig_candidates)}종 모두 펼침)</div>',
+                                    unsafe_allow_html=True,
+                                )
+                                for row_start in range(0, len(sig_candidates), 2):
+                                    detail_cols = st.columns(2, gap="medium")
+                                    for col_idx in range(2):
+                                        cand_idx = row_start + col_idx
+                                        if cand_idx >= len(sig_candidates):
+                                            continue
+                                        sf_rec = sig_candidates[cand_idx]
+                                        sf_key = sf_rec["var_key"]
+                                        detail_rows = micro_by_factor.get(sf_key, [])
+                                        with detail_cols[col_idx]:
+                                            with st.container(border=True):
+                                                st.markdown(
+                                                    f"<div style='display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.25rem;margin-bottom:0.4rem;'>"
+                                                    f"<strong style='color:#0f172a;font-size:0.88rem;'>#{cand_idx + 1} {sf_rec['핵심 인자 설명']} <span style='color:#64748b;font-weight:500;'>({sf_key})</span></strong>"
+                                                    f"<span style='color:#1d4ed8;font-size:0.78rem;font-weight:600;'>1단계 r = {sf_rec['_r']:.4f} · p = {sf_rec['_p']:.4f}</span>"
+                                                    f"</div>",
+                                                    unsafe_allow_html=True,
+                                                )
+                                                factor_micro_df = pd.DataFrame([
+                                                    {
+                                                        "원천 센서 설명": it["원천 센서 설명"],
+                                                        "r": round(it["r"], 4),
+                                                        "p-value": round(it["p_val"], 4),
+                                                        "유의성": "✅ 유의미" if it["is_sig"] else "⚪ 미달",
+                                                    }
+                                                    for it in detail_rows
+                                                ])
+                                                st.dataframe(factor_micro_df, use_container_width=True, hide_index=True)
 
                             if has_significant_factor and common_micro_summary:
                                 st.markdown("<div style='height:0.5rem;'></div>", unsafe_allow_html=True)
