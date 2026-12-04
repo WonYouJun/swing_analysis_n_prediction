@@ -541,18 +541,269 @@ def init_db():
         conn = sqlite3.connect(DB_NAME)
         empty_df = pd.DataFrame(columns=[
             "zone_id", "week_no", "dli_daily", "t_mean", "t_day", "t_night",
-            "vpd_mean", "vpd_max", "rtr", "rh_mean", "dew_point", "cum_pn_8w",
+            "dif_temp", "vpd_mean", "vpd_max", "rtr", "rh_mean", "dew_point", "cum_pn_8w",
             "fruit_load", "t_leaf", "cwsi", "stem_diameter", "stem_shrinkage",
             "vwc", "drainage_rate", "fli", "tr_index", "gdd_8w", "lagged_dli_7w",
             "lagged_temp_7w", "w_avg", "y_actual", "y_target", "yield_swing_delta",
-            "ma_3week", "swing_index", "grade_distribution", "brix_variance"
+            "ma_3week", "swing_index", "grade_distribution", "brix_variance",
+            "cum_pn_daily", "n_supply_daily", "cn_ratio", "truss_dist_cm",
+            "leaf_posture_code", "leaf_spad", "transpiration_daily", "night_dryback_pct",
+            "feed_ec", "drain_ec", "screen1_pct", "screen2_pct",
+            "gbi_stem_score", "gbi_truss_leaf_score", "gbi_spad_score",
+            "gbi_transp_score", "gbi_dryback_score", "gbi_score",
+            "steering_stage", "steering_active", "steering_gain",
+            "steering_guardrail", "steering_updated_at"
         ])
         empty_df.to_sql("yield_swing_data", conn, index=False, if_exists="replace")
         conn.close()
 
+STEERING_COL_DEFAULTS = {
+    "cum_pn_daily": np.nan,
+    "n_supply_daily": np.nan,
+    "cn_ratio": np.nan,
+    "truss_dist_cm": np.nan,
+    "leaf_posture_code": np.nan,
+    "leaf_spad": np.nan,
+    "transpiration_daily": np.nan,
+    "night_dryback_pct": np.nan,
+    "feed_ec": np.nan,
+    "drain_ec": np.nan,
+    "screen1_pct": np.nan,
+    "screen2_pct": np.nan,
+    "gbi_stem_score": np.nan,
+    "gbi_truss_leaf_score": np.nan,
+    "gbi_spad_score": np.nan,
+    "gbi_transp_score": np.nan,
+    "gbi_dryback_score": np.nan,
+    "gbi_score": np.nan,
+    "steering_stage": None,
+    "steering_active": None,
+    "steering_gain": np.nan,
+    "steering_guardrail": None,
+    "steering_updated_at": None,
+}
+
+def ensure_steering_columns(df: pd.DataFrame) -> pd.DataFrame:
+    if df is None:
+        return pd.DataFrame()
+    df = df.copy()
+    for col_k, default_v in STEERING_COL_DEFAULTS.items():
+        if col_k not in df.columns:
+            df[col_k] = default_v
+    if "dif_temp" not in df.columns and "t_day" in df.columns and "t_night" in df.columns:
+        df["dif_temp"] = pd.to_numeric(df["t_day"], errors="coerce") - pd.to_numeric(df["t_night"], errors="coerce")
+    return df
+
+DEFAULT_STEERING_CALIB = {
+    "schema_version": "4.8.1",
+    "weights": {
+        "stem": 0.30,
+        "transpiration": 0.25,
+        "dryback": 0.25,
+        "truss_leaf": 0.10,
+        "spad": 0.10,
+    },
+    "references": {
+        "stem_diameter": 11.0,
+        "truss_dist_cm": 16.0,
+        "leaf_spad": 46.0,
+        "transpiration_daily": 3.2,
+        "night_dryback_pct": 11.5,
+    },
+    "cn_band": {
+        "target": 1.00,
+        "min": 0.90,
+        "max": 1.10,
+    },
+    "guardrails": {
+        "tr_index_min": 2.20,
+        "cwsi_max": 0.35,
+        "vwc_min": 50.0,
+    },
+}
+
+def load_steering_calib():
+    calib_path = os.path.join(BASE_DIR, "crop_steering_calib.json")
+    if os.path.exists(calib_path):
+        try:
+            with open(calib_path, "r", encoding="utf-8") as fp:
+                loaded = json.load(fp)
+            merged = json.loads(json.dumps(DEFAULT_STEERING_CALIB))
+            for sect in ["weights", "references", "cn_band", "guardrails"]:
+                if isinstance(loaded.get(sect), dict):
+                    merged[sect].update(loaded[sect])
+            return merged
+        except Exception:
+            pass
+    return json.loads(json.dumps(DEFAULT_STEERING_CALIB))
+
+def compute_crop_steering(params: dict, calib: dict) -> dict:
+    """4.2절 작물 생육 조향 3단계 자율 판단·처방·안전 인터락 연산"""
+    w_cfg = calib["weights"]
+    ref_cfg = calib["references"]
+    cn_cfg = calib["cn_band"]
+    gr_cfg = calib["guardrails"]
+
+    stem_diam = float(params["stem_diameter"])
+    truss_dist = float(params["truss_dist_cm"])
+    posture_code = float(params["leaf_posture_code"])
+    spad_val = float(params["leaf_spad"])
+    transp_val = float(params["transpiration_daily"])
+    dryback_val = float(params["night_dryback_pct"])
+
+    ref_stem = float(params.get("ref_stem_diameter") or ref_cfg["stem_diameter"])
+    ref_truss = float(ref_cfg["truss_dist_cm"])
+    ref_spad = float(ref_cfg["leaf_spad"])
+    ref_transp = float(ref_cfg["transpiration_daily"])
+    ref_dryback = float(ref_cfg["night_dryback_pct"])
+
+    # [1단계] GBI 5대 지표 편차 점수 (-0.50 ~ +0.50)
+    d_score = float(np.clip((stem_diam - ref_stem) / 2.5, -0.50, 0.50))
+    a_score = float(np.clip(((truss_dist - ref_truss) / 6.0) * 0.65 + posture_code * 0.25, -0.50, 0.50))
+    c_score = float(np.clip((spad_val - ref_spad) / 12.0, -0.50, 0.50))
+    t_score = float(np.clip((transp_val - ref_transp) / 1.6, -0.50, 0.50))
+    w_score = float(np.clip((ref_dryback - dryback_val) / 8.0, -0.50, 0.50))
+
+    gbi_score = float(
+        w_cfg["stem"] * d_score
+        + w_cfg["transpiration"] * t_score
+        + w_cfg["dryback"] * w_score
+        + w_cfg["truss_leaf"] * a_score
+        + w_cfg["spad"] * c_score
+    )
+
+    if gbi_score >= 0.22:
+        raw_stage = "GEN_2"
+        tendency_label = "강한 영양생장 성향 (+) → 생식 조향 2단계 필요"
+    elif gbi_score >= 0.08:
+        raw_stage = "GEN_1"
+        tendency_label = "완만한 영양생장 성향 (+) → 생식 조향 1단계 필요"
+    elif gbi_score <= -0.22:
+        raw_stage = "VEG_2"
+        tendency_label = "강한 생식생장 성향 (-) → 영양 조향 2단계 필요"
+    elif gbi_score <= -0.08:
+        raw_stage = "VEG_1"
+        tendency_label = "완만한 생식생장 성향 (-) → 영양 조향 1단계 필요"
+    else:
+        raw_stage = "STANDBY"
+        tendency_label = "영양·생식 균형 유지 (±0.08 이내)"
+
+    # [3단계] C/N율 기반 강도 조절 · 종료 판정 & T/R 안전 인터락
+    cum_pn_daily = float(params["cum_pn_daily"])
+    n_supply_daily = max(0.1, float(params["n_supply_daily"]))
+    cn_ratio = cum_pn_daily / n_supply_daily
+    cn_min = float(cn_cfg["min"])
+    cn_max = float(cn_cfg["max"])
+
+    tr_index = float(params["tr_index"])
+    cwsi_val = float(params["cwsi"])
+    vwc_curr = float(params["vwc"])
+
+    final_stage = raw_stage
+    if raw_stage == "STANDBY":
+        gain = 0.0
+        steering_active = False
+        cn_status = "GBI 균형 구간 진입 → 조향 대기(STANDBY)"
+    elif cn_min <= cn_ratio <= cn_max and abs(gbi_score) < 0.12:
+        final_stage = "STANDBY"
+        gain = 0.0
+        steering_active = False
+        cn_status = f"C/N율({cn_ratio:.2f}) 정상 밴드({cn_min:.2f}~{cn_max:.2f}) 복귀 & GBI 안정 → 조향 자동 종료(STANDBY)"
+    else:
+        steering_active = True
+        gain = 1.25 if raw_stage in ("GEN_2", "VEG_2") else 1.00
+        if cn_ratio < cn_min:
+            if raw_stage.startswith("GEN"):
+                gain *= 1.20
+                cn_status = f"C/N율({cn_ratio:.2f} < {cn_min:.2f}) 질소 과다 성향 → 생식 조향 강도 상향 (Gain {gain:.2f}x)"
+            else:
+                gain *= 0.70
+                cn_status = f"C/N율({cn_ratio:.2f} < {cn_min:.2f}) 질소 여유 → 영양 조향 강도 감쇄 (Gain {gain:.2f}x)"
+        elif cn_ratio > cn_max:
+            if raw_stage.startswith("GEN"):
+                gain *= 0.70
+                cn_status = f"C/N율({cn_ratio:.2f} > {cn_max:.2f}) 탄수화물 과다/질소 부족 → 생식 조향 강도 감쇄 (Gain {gain:.2f}x)"
+            else:
+                gain *= 1.20
+                cn_status = f"C/N율({cn_ratio:.2f} > {cn_max:.2f}) 생식 과부하 우려 → 영양 조향 강도 상향 (Gain {gain:.2f}x)"
+        else:
+            cn_status = f"C/N율({cn_ratio:.2f}) 정상 밴드({cn_min:.2f}~{cn_max:.2f}) 내 유지 → 표준 강도 처방 (Gain {gain:.2f}x)"
+
+    guardrail_msgs = []
+    tr_min = float(gr_cfg["tr_index_min"])
+    cwsi_max = float(gr_cfg["cwsi_max"])
+    vwc_min = float(gr_cfg["vwc_min"])
+
+    if final_stage.startswith("GEN") and tr_index < tr_min:
+        if final_stage == "GEN_2":
+            final_stage = "GEN_1"
+        gain = min(gain, 0.60)
+        guardrail_msgs.append(f"T/R 불균형(tr_index={tr_index:.2f} < {tr_min:.2f}) → GEN_2→GEN_1 하향 및 Gain 0.60 제한")
+
+    if final_stage.startswith("GEN") and (cwsi_val >= cwsi_max or vwc_curr <= vwc_min):
+        gain = min(gain, 0.65)
+        guardrail_msgs.append(f"수분 스트레스 주의(CWSI={cwsi_val:.2f}, VWC={vwc_curr:.1f}%) → 건조 조향 폭 제한")
+
+    guardrail_text = " | ".join(guardrail_msgs) if guardrail_msgs else "정상 (인터락 미발동)"
+
+    # [2단계] 5대 조향 레버 목표 처방값 산출
+    intensity_map = {"GEN_2": 1.6, "GEN_1": 1.0, "STANDBY": 0.0, "VEG_1": -1.0, "VEG_2": -1.6}
+    gen_intensity = intensity_map.get(final_stage, 0.0)
+
+    t_mean_curr = float(params["t_mean"])
+    t_day_curr = float(params["t_day"])
+    t_night_curr = float(params["t_night"])
+    base_dif = t_day_curr - t_night_curr
+    dli_curr = float(params["dli_daily"])
+    feed_ec_curr = float(params["feed_ec"])
+    drain_ec_curr = float(params["drain_ec"])
+    sc1_curr = float(params["screen1_pct"])
+    sc2_curr = float(params["screen2_pct"])
+
+    target_dif = float(np.clip(base_dif + 1.8 * gen_intensity * gain, 2.5, 11.0))
+    target_t_day = round(t_mean_curr + target_dif / 2.0, 2)
+    target_t_night = round(t_mean_curr - target_dif / 2.0, 2)
+    target_vwc = float(np.clip(vwc_curr - 2.5 * gen_intensity * gain, 52.0, 68.0))
+    target_dryback = float(np.clip(dryback_val + 2.2 * gen_intensity * gain, 6.0, 17.5))
+    target_feed_ec = float(np.clip(feed_ec_curr + 0.25 * gen_intensity * gain, 2.0, 3.6))
+    target_drain_ec = float(np.clip(drain_ec_curr + 0.35 * gen_intensity * gain, 2.5, 4.8))
+    target_sc1 = float(np.clip(sc1_curr - 8.0 * gen_intensity * gain, 0.0, 80.0))
+    target_sc2 = float(np.clip(sc2_curr - 5.0 * gen_intensity * gain, 0.0, 80.0))
+    target_rtr = round((dli_curr * 10.0) / max(t_mean_curr - 0.35 * gen_intensity * gain, 12.0), 2)
+
+    return {
+        "gbi_stem_score": round(d_score, 3),
+        "gbi_truss_leaf_score": round(a_score, 3),
+        "gbi_spad_score": round(c_score, 3),
+        "gbi_transp_score": round(t_score, 3),
+        "gbi_dryback_score": round(w_score, 3),
+        "gbi_score": round(gbi_score, 4),
+        "tendency_label": tendency_label,
+        "raw_stage": raw_stage,
+        "steering_stage": final_stage,
+        "steering_active": steering_active,
+        "steering_gain": round(gain, 2),
+        "cn_ratio": round(cn_ratio, 3),
+        "cn_status": cn_status,
+        "guardrail_triggered": len(guardrail_msgs) > 0,
+        "steering_guardrail": guardrail_text,
+        "target_dif_temp": round(target_dif, 2),
+        "target_t_day": target_t_day,
+        "target_t_night": target_t_night,
+        "target_vwc": round(target_vwc, 1),
+        "target_night_dryback_pct": round(target_dryback, 1),
+        "target_feed_ec": round(target_feed_ec, 2),
+        "target_drain_ec": round(target_drain_ec, 2),
+        "target_screen1_pct": round(target_sc1, 1),
+        "target_screen2_pct": round(target_sc2, 1),
+        "target_rtr": target_rtr,
+    }
+
 def calculate_derived_variables(df):
     df = normalize_master_columns(df)
     df = df.sort_values(by=["zone_id", "week_no"]).reset_index(drop=True)
+    if "t_day" in df.columns and "t_night" in df.columns:
+        df["dif_temp"] = pd.to_numeric(df["t_day"], errors="coerce") - pd.to_numeric(df["t_night"], errors="coerce")
     df["x1_cum_dli_8w"] = df.groupby("zone_id")["dli_daily"].transform(lambda x: x.rolling(window=8, min_periods=1).sum())
     df["gdd_8w"] = df.groupby("zone_id")["t_mean"].transform(lambda x: x.rolling(window=8, min_periods=1).sum())
     df["temp_pn"] = (df["dli_daily"] * 0.85) - (df["vpd_mean"] * 1.2)
@@ -568,11 +819,13 @@ def calculate_derived_variables(df):
     df["swing_index"] = ((df["y_actual"] - df["ma_3week"]) / df["ma_3week"].replace(0, 1)) * 100
     df["grade_distribution"] = (92 - 0.3 * df["swing_index"].abs()).clip(lower=70, upper=98)
     df["brix_variance"] = 0.2 + 0.005 * df["swing_index"].abs()
+    df = ensure_steering_columns(df)
     return df
 
 FACTOR_LABELS = {
     "zone_id": "구역 ID", "week_no": "주차", "dli_daily": "일일 누적 광량",
     "t_mean": "24시간 평균온도", "t_day": "주간 온도", "t_night": "야간 온도",
+    "dif_temp": "주야간 온도교차 (DIF)",
     "vpd_mean": "평균 증기압차", "vpd_max": "최고 증기압차", "rtr": "광-온 비",
     "rh_mean": "평균 상대습도", "dew_point": "이슬점 온도", "fruit_load": "과일 부하량",
     "t_leaf": "작물 엽온", "cwsi": "수분 스트레스 지수", "stem_diameter": "줄기 직경",
@@ -582,6 +835,16 @@ FACTOR_LABELS = {
     "tr_index": "T/R 균형 지수", "w_avg": "평균 단과중", "y_actual": "실제 주간 수확량",
     "y_target": "목표 주간 수확량", "yield_swing_delta": "수확량 편차", "ma_3week": "3주 이동평균 수확량",
     "swing_index": "수확량 스윙 지수", "grade_distribution": "상품과 분포율", "brix_variance": "당도 편차",
+    "cum_pn_daily": "일일 순광합성 적산", "n_supply_daily": "일일 질소 공급량", "cn_ratio": "C/N 균형 지수",
+    "truss_dist_cm": "개화화방 거리 (cm)", "leaf_posture_code": "상부 엽자세 코드", "leaf_spad": "엽색 SPAD",
+    "transpiration_daily": "일일 증산량", "night_dryback_pct": "야간 드라이백 (%)",
+    "feed_ec": "공급 EC (dS/m)", "drain_ec": "배액 EC (dS/m)",
+    "screen1_pct": "1차 스크린 개도 (%)", "screen2_pct": "2차 스크린 개도 (%)",
+    "gbi_stem_score": "GBI 줄기점수", "gbi_truss_leaf_score": "GBI 화방·엽자세점수",
+    "gbi_spad_score": "GBI SPAD점수", "gbi_transp_score": "GBI 증산점수", "gbi_dryback_score": "GBI 드라이백점수",
+    "gbi_score": "GBI 생육밸런스 지수", "steering_stage": "4.2 조향 단계",
+    "steering_active": "조향 활성 여부", "steering_gain": "조향 강도 (Gain)",
+    "steering_guardrail": "안전 인터락 상태", "steering_updated_at": "조향 판정 시각",
     "st_dli_daily": "[기준] 일일 누적 광량", "st_t_mean": "[기준] 24시간 평균온도",
     "st_t_day": "[기준] 주간 온도", "st_t_night": "[기준] 야간 온도",
     "st_vpd_mean": "[기준] 평균 증기압차", "st_vpd_max": "[기준] 최고 증기압차",
@@ -600,9 +863,10 @@ FACTOR_LABELS = {
 }
 
 DERIVED_COL_KEYS = [
-    "x1_cum_dli_8w", "gdd_8w", "cum_pn_8w", "lagged_dli_7w",
+    "dif_temp", "x1_cum_dli_8w", "gdd_8w", "cum_pn_8w", "lagged_dli_7w",
     "lagged_temp_7w", "fli", "tr_index", "w_avg", "yield_swing_delta",
-    "ma_3week", "swing_index", "grade_distribution", "brix_variance"
+    "ma_3week", "swing_index", "grade_distribution", "brix_variance",
+    "gbi_score", "cn_ratio", "steering_stage", "steering_active"
 ]
 
 def style_derived_columns(df_display: pd.DataFrame, derived_keys=None):
@@ -632,6 +896,7 @@ def load_db_snapshot():
             df = pd.read_sql("SELECT * FROM yield_swing_data", conn)
             orig_cols = list(df.columns)
             df = normalize_master_columns(df)
+            df = ensure_steering_columns(df)
             if list(df.columns) != orig_cols:
                 df.to_sql("yield_swing_data", conn, index=False, if_exists="replace")
         finally:
@@ -714,6 +979,37 @@ def calc_pearson_stats(series_x: pd.Series, series_y: pd.Series):
     p_val = _betainc(df_deg / 2.0, 0.5, df_deg / (df_deg + t_sq))
     return float(r_val), float(p_val), n
 
+if "active_zone_id" not in st.session_state:
+    if not df_snapshot.empty and "zone_id" in df_snapshot.columns:
+        st.session_state["active_zone_id"] = str(sorted(df_snapshot["zone_id"].dropna().unique().tolist())[0])
+    else:
+        st.session_state["active_zone_id"] = "Zone_A"
+
+if "active_week_no" not in st.session_state:
+    if not df_snapshot.empty and "week_no" in df_snapshot.columns:
+        z_sub = df_snapshot[df_snapshot["zone_id"] == st.session_state["active_zone_id"]]
+        st.session_state["active_week_no"] = int(z_sub["week_no"].max()) if not z_sub.empty else int(df_snapshot["week_no"].max())
+    else:
+        st.session_state["active_week_no"] = 1
+
+def clear_tab2_widget_cache(zone_val: str | None = None, week_val: int | None = None):
+    if zone_val is not None and week_val is not None:
+        suffix = f"_{zone_val}_{int(week_val)}"
+        stale_keys = [k for k in st.session_state.keys() if k.startswith("t2_") and k.endswith(suffix)]
+    else:
+        stale_keys = [k for k in st.session_state.keys() if k.startswith("t2_")]
+    for k in stale_keys:
+        del st.session_state[k]
+
+def sync_active_target(zone_val: str, week_val: int, sync_widgets: bool = False):
+    st.session_state["active_zone_id"] = str(zone_val)
+    st.session_state["active_week_no"] = int(week_val)
+    if sync_widgets:
+        for zk in ["tab2_steer_zone", "tab6_zone_select", "tab7_zone_select"]:
+            st.session_state[zk] = str(zone_val)
+        for wk in ["tab2_steer_week", "tab6_week_select", "tab7_base_week_select"]:
+            st.session_state[wk] = int(week_val)
+
 with st.sidebar:
     st.markdown(
         """
@@ -722,27 +1018,41 @@ with st.sidebar:
                 <span style="font-size:1.05rem; font-weight:800; color:#0f172a;">
                     📊 FAS-D Control Hub
                 </span>
-                <span class="sf-pill sf-pill-blue" style="padding:0.15rem 0.55rem; font-size:0.68rem;">v3.0</span>
+                <span class="sf-pill sf-pill-blue" style="padding:0.15rem 0.55rem; font-size:0.68rem;">v4.2+4.8</span>
             </div>
             <div style="font-size:0.78rem; color:#475569; line-height:1.5;">
-                스윙 원인 분석 · ML 예측 엔진<br/>5ha 온실 구역 단위 생육 조향 대시보드
+                4.2 생육 조향 · 스윙 진단 · ML 예측<br/>5ha 온실 구역 단위 통합 자율 조향 플랫폼
             </div>
         </div>
         <div class="sf-sidebar-card">
             <div class="sf-sidebar-guide-title">
-                <span>🧭 핵심 분석 가이드</span>
+                <span>🧭 통합 분석 워크플로우</span>
             </div>
             <div class="sf-sidebar-guide-item">
-                <div class="sf-sidebar-guide-label">1. 원천 데이터 &amp; 4.8.1절 연산</div>
-                <div class="sf-sidebar-guide-desc">Tab 1·2에서 주간 센서·수확량 입력 시 8주 광합성·7주 시차·스윙 지수 자동 산출</div>
+                <div class="sf-sidebar-guide-label">1. 원천 입력 → 4.2 생육 조향 (Tab 1·2)</div>
+                <div class="sf-sidebar-guide-desc">센서·수확 입력 후 GBI 5대 지표, 5대 레버 처방, C/N율·T/R 안전 인터락 즉시 진단</div>
             </div>
             <div class="sf-sidebar-guide-item">
-                <div class="sf-sidebar-guide-label">2. 스윙 경보 임계 기준</div>
-                <div class="sf-sidebar-guide-desc">안정 ±10% 이내 · 주의 ±10~20% · 위험 ±20% 이상 및 9S-9P 기준선 비교</div>
+                <div class="sf-sidebar-guide-label">2. 통합 DB &amp; 9S-9P 비교 (Tab 3~5)</div>
+                <div class="sf-sidebar-guide-desc">마스터 코드 정규화 적재, 조향 이력 조회 및 ±10%·±20% 스윙 경계 시각화</div>
             </div>
             <div class="sf-sidebar-guide-item">
-                <div class="sf-sidebar-guide-label">3. 원인 진단 &amp; ML 52주 예측</div>
-                <div class="sf-sidebar-guide-desc">2단계 Pearson 상관분석(7주 리드타임)과 9피처 ML 모델별 수확량 전망</div>
+                <div class="sf-sidebar-guide-label">3. 4.8.1 원인 추적 &amp; 4.8.2 ML 예측 (Tab 6·7)</div>
+                <div class="sf-sidebar-guide-desc">2단계 Pearson 상관분석 + 6~8주 전 조향 이력 대조 및 52주 ML 수확량 예측</div>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    st.markdown(
+        f"""
+        <div class="sf-sidebar-card" style="background:#eff6ff; border-color:#bfdbfe;">
+            <div style="font-size:0.74rem; font-weight:700; color:#1d4ed8; margin-bottom:0.2rem;">
+                🔗 활성 연계 타겟 (전역 세션 동기화)
+            </div>
+            <div style="font-size:0.86rem; font-weight:800; color:#0f172a;">
+                {st.session_state['active_zone_id']} · {st.session_state['active_week_no']}주차
             </div>
         </div>
         """,
@@ -766,7 +1076,7 @@ with st.sidebar:
             st.warning("⚠️ scikit-learn 미설치")
 
         if df_snapshot.empty:
-            st.caption("💡 DB에 저장된 데이터가 없습니다. Tab 1 또는 Tab 2에서 데이터를 등록해 주세요.")
+            st.caption("💡 DB에 저장된 데이터가 없습니다. Tab 1 또는 Tab 3에서 데이터를 등록해 주세요.")
         else:
             st.caption(f"🗄️ DB 연결 정상 (`{os.path.basename(DB_NAME)}`)")
 
@@ -776,7 +1086,7 @@ st.markdown(
         <div class="sf-top-header-left">
             <span class="sf-top-accent-bar"></span>
             <h1 class="sf-top-title">스윙 원인 분석 및 ML기반 예측 분석</h1>
-            <p class="sf-top-sub">4.8.1절 생리 지표 연산 · 9S-9P 기준선 비교 · 2단계 상관진단 및 ML 예측</p>
+            <p class="sf-top-sub">4.2 생육 조향 자율 제어 · 9S-9P 기준선 비교 · 4.8.1 스윙 진단 및 4.8.2 ML 예측</p>
         </div>
     </div>
     """,
@@ -842,13 +1152,14 @@ with k4:
 
 st.markdown("<div style='height:0.6rem;'></div>", unsafe_allow_html=True)
 
-tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
+tab1, tab2, tab3, tab4, tab5, tab6, tab7 = st.tabs([
     "📝 원천 데이터 직접 입력",
+    "🌿 4.2 생육 조향 자율 판단 및 제어",
     "📂 일괄 파일 업로드 및 연산",
-    "📊 DB 데이터 조회",
+    "📊 통합 DB 조회",
     "📈 구역별 시계열 및 9S-9P 비교",
-    "🔍 2단계 계층적 스윙 진단",
-    "🔮 ML 수확량 & 단기 스윙 예측"
+    "🔍 4.8.1 2단계 계층적 스윙 진단",
+    "🔮 4.8.2 ML 수확량 & 단기 스윙 예측"
 ])
 
 with tab1:
@@ -856,7 +1167,7 @@ with tab1:
         """
         <div class="sf-section-header">
             <h3 class="sf-section-title">📝 주간 센서 및 생육 측정 원천 데이터 입력</h3>
-            <span class="sf-pill sf-pill-blue">4.8.1절 공식 실시간 반영</span>
+            <span class="sf-pill sf-pill-blue">4.8.1절 공식 실시간 반영 · Tab 2 조향 자동 연계</span>
         </div>
         """,
         unsafe_allow_html=True,
@@ -864,10 +1175,13 @@ with tab1:
 
     with st.form("input_form"):
         col1, col2, col3 = st.columns(3, gap="large")
+        zone_options = ["Zone_A", "Zone_B", "Zone_C", "Zone_D", "Zone_E"]
+        init_z_idx = zone_options.index(st.session_state["active_zone_id"]) if st.session_state["active_zone_id"] in zone_options else 0
+        init_w_val = max(1, min(52, int(st.session_state["active_week_no"])))
         with col1:
             st.markdown('<div class="sf-group-label">🌡️ 구역 · 주차 · 광/온도 환경</div>', unsafe_allow_html=True)
-            zone_id = st.selectbox("구역", ["Zone_A", "Zone_B", "Zone_C", "Zone_D", "Zone_E"])
-            week_no = st.number_input("주차", min_value=1, max_value=52, value=1)
+            zone_id = st.selectbox("구역", zone_options, index=init_z_idx)
+            week_no = st.number_input("주차", min_value=1, max_value=52, value=init_w_val)
             dli_daily = st.number_input("일일 DLI (mol/m²/d)", value=25.0)
             t_mean = st.number_input("24시간 평균온도 (°C)", value=20.0)
             t_day = st.number_input("주간온도 (°C)", value=23.0)
@@ -895,12 +1209,20 @@ with tab1:
         if submitted:
             conn = sqlite3.connect(DB_NAME)
             df_existing = pd.read_sql("SELECT * FROM yield_swing_data", conn)
-            df_existing = normalize_master_columns(df_existing)
+            df_existing = ensure_steering_columns(normalize_master_columns(df_existing))
             conn.close()
+
+            existing_steer_vals = {}
+            if not df_existing.empty:
+                prev_match = df_existing[(df_existing["zone_id"] == zone_id) & (df_existing["week_no"] == week_no)]
+                if not prev_match.empty:
+                    for sk in STEERING_COL_DEFAULTS:
+                        existing_steer_vals[sk] = prev_match.iloc[0].get(sk, STEERING_COL_DEFAULTS[sk])
 
             new_data = {
                 "zone_id": zone_id, "week_no": week_no, "dli_daily": dli_daily,
                 "t_mean": t_mean, "t_day": t_day, "t_night": t_night,
+                "dif_temp": t_day - t_night,
                 "vpd_mean": vpd_mean, "vpd_max": vpd_max, "rtr": (dli_daily * 10) / max(t_mean, 1),
                 "rh_mean": rh_mean, "dew_point": t_mean - ((100 - rh_mean) / 5),
                 "fruit_load": fruit_load, "t_leaf": t_leaf, "cwsi": cwsi,
@@ -909,8 +1231,11 @@ with tab1:
                 "y_target": y_target, "cum_pn_8w": 0, "tr_index": 0, "gdd_8w": 0,
                 "lagged_dli_7w": 0, "lagged_temp_7w": 0, "w_avg": 0,
                 "yield_swing_delta": 0, "ma_3week": 0, "swing_index": 0,
-                "grade_distribution": 0, "brix_variance": 0, "fli": 0
+                "grade_distribution": 0, "brix_variance": 0, "fli": 0,
             }
+            for sk, sv in STEERING_COL_DEFAULTS.items():
+                new_data[sk] = existing_steer_vals.get(sk, sv)
+
             df_new_row = pd.DataFrame([new_data])
             if not df_existing.empty:
                 mask_keep = ~((df_existing["zone_id"] == zone_id) & (df_existing["week_no"] == week_no))
@@ -922,9 +1247,395 @@ with tab1:
             conn = sqlite3.connect(DB_NAME)
             df_processed.to_sql("yield_swing_data", conn, index=False, if_exists="replace")
             conn.close()
+
+            clear_tab2_widget_cache(zone_id, int(week_no))
+            sync_active_target(zone_id, int(week_no), sync_widgets=True)
+            saved_row = df_processed[(df_processed["zone_id"] == zone_id) & (df_processed["week_no"] == week_no)].iloc[0]
+            st.session_state["tab1_last_saved"] = {
+                "zone_id": zone_id,
+                "week_no": int(week_no),
+                "tr_index": float(saved_row["tr_index"]),
+                "cum_pn_8w": float(saved_row["cum_pn_8w"]),
+                "swing_index": float(saved_row["swing_index"]) if pd.notna(saved_row["swing_index"]) else 0.0,
+            }
             st.success(f"✅ [{zone_id}] {week_no}주차 원천 데이터가 성공적으로 연산되어 DB에 저장되었습니다!")
 
+    if "tab1_last_saved" in st.session_state:
+        last_saved = st.session_state["tab1_last_saved"]
+        st.markdown(
+            f"""
+            <div class="sf-insight-card" style="margin-top:0.75rem;">
+                <strong>🌿 다음 단계 이동 안내 — 4.2 생육 조향 연계 준비 완료</strong><br/>
+                <strong>방금 저장한 [{last_saved['zone_id']}] {last_saved['week_no']}주차 데이터로 Tab 2(🌿 4.2 생육 조향 자율 판단 및 제어)에서 4.2 생육 조향 진단을 진행하세요.</strong><br/>
+                <span style="font-size:0.82rem; color:#475569;">
+                    자동 연동 완료: 구역(<code>{last_saved['zone_id']}</code>), 주차(<code>{last_saved['week_no']}주차</code>),
+                    <code>cum_pn_8w={last_saved['cum_pn_8w']:.1f}</code>, <code>tr_index={last_saved['tr_index']:.3f}</code>,
+                    <code>swing_index={last_saved['swing_index']:.2f}%</code>가 Tab 2·6·7에 기본값으로 자동 반영됩니다.
+                </span>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
 with tab2:
+    with st.container(border=True):
+        st.markdown(
+            """
+            <div class="sf-section-header">
+                <h3 class="sf-section-title">🌿 4.2 생육 조향(Crop Steering) 자율 판단 및 제어</h3>
+                <span class="sf-pill sf-pill-blue">GBI 5대 지표 · 5대 레버 처방 · C/N율 강도·종료 · T/R 안전 인터락</span>
+            </div>
+            <p style="font-size:0.9rem; color:#475569; margin-bottom:1rem;">
+                Tab 1 또는 통합 DB의 공통 생육·환경 변수(<code>zone_id, week_no, dli_daily, t_mean, t_day, t_night, vpd_mean, vwc, stem_diameter, fruit_load, tr_index, cum_pn_8w</code>)를
+                자동 연계해 <strong>GBI 생육 밸런스</strong>, <strong>5대 조향 레버 목표</strong>, <strong>C/N율 기반 강도/종료 판정</strong> 및 <strong>steering_plan.json</strong>을 생성합니다.
+            </p>
+            """,
+            unsafe_allow_html=True,
+        )
+
+        conn = sqlite3.connect(DB_NAME) if os.path.exists(DB_NAME) else None
+        if conn is not None:
+            df_steer_db = pd.read_sql("SELECT * FROM yield_swing_data", conn)
+            conn.close()
+            df_steer_db = ensure_steering_columns(normalize_master_columns(df_steer_db))
+        else:
+            df_steer_db = pd.DataFrame()
+
+        if df_steer_db.empty:
+            st.warning("⚠️ DB에 저장된 데이터가 없습니다. Tab 1에서 원천 데이터를 입력하거나 Tab 3에서 CSV를 업로드해 주세요.")
+        else:
+            steer_zones = sorted(df_steer_db["zone_id"].dropna().unique().tolist())
+            if st.session_state.get("tab2_steer_zone") not in steer_zones:
+                st.session_state["tab2_steer_zone"] = (
+                    st.session_state["active_zone_id"]
+                    if st.session_state["active_zone_id"] in steer_zones
+                    else steer_zones[0]
+                )
+
+            st_sel_c1, st_sel_c2 = st.columns(2, gap="medium")
+            with st_sel_c1:
+                steer_zone = st.selectbox("조향 대상 구역 선택 (전역 세션 연동)", steer_zones, key="tab2_steer_zone")
+            steer_zone_weeks = sorted(df_steer_db[df_steer_db["zone_id"] == steer_zone]["week_no"].astype(int).unique().tolist())
+            if st.session_state.get("tab2_steer_week") not in steer_zone_weeks:
+                st.session_state["tab2_steer_week"] = (
+                    int(st.session_state["active_week_no"])
+                    if int(st.session_state["active_week_no"]) in steer_zone_weeks
+                    else steer_zone_weeks[-1]
+                )
+            with st_sel_c2:
+                steer_week = int(
+                    st.selectbox(
+                        "조향 진단 주차 선택 (전역 세션 연동)",
+                        steer_zone_weeks,
+                        format_func=lambda w: f"{w}주차",
+                        key="tab2_steer_week",
+                    )
+                )
+            sync_active_target(steer_zone, steer_week, sync_widgets=False)
+
+            steer_row_df = df_steer_db[(df_steer_db["zone_id"] == steer_zone) & (df_steer_db["week_no"] == steer_week)]
+            base_row = steer_row_df.iloc[0] if not steer_row_df.empty else df_steer_db.iloc[-1]
+
+            # 9S-9P 기준선 조회
+            ref_stem_val = None
+            if not df_bench.empty and "week_no" in df_bench.columns and "st_stem_diameter" in df_bench.columns:
+                b_match = df_bench[(df_bench["week_no"] == steer_week) & (df_bench.get("zone_id", steer_zone) == steer_zone)] if "zone_id" in df_bench.columns else df_bench[df_bench["week_no"] == steer_week]
+                if b_match.empty:
+                    b_match = df_bench[df_bench["week_no"] == steer_week]
+                if not b_match.empty and pd.notna(b_match["st_stem_diameter"].iloc[0]):
+                    ref_stem_val = float(b_match["st_stem_diameter"].iloc[0])
+
+            calib_cfg = load_steering_calib()
+            with st.expander("⚙️ 4.2 조향 캘리브레이션 설정 (crop_steering_calib.json)", expanded=False):
+                cal_c1, cal_c2, cal_c3, cal_c4, cal_c5 = st.columns(5)
+                with cal_c1:
+                    calib_cfg["weights"]["stem"] = st.number_input("줄기직경 가중치", value=float(calib_cfg["weights"]["stem"]), min_value=0.0, max_value=1.0, step=0.05, key="cal_w_stem")
+                with cal_c2:
+                    calib_cfg["weights"]["transpiration"] = st.number_input("증산량 가중치", value=float(calib_cfg["weights"]["transpiration"]), min_value=0.0, max_value=1.0, step=0.05, key="cal_w_transp")
+                with cal_c3:
+                    calib_cfg["weights"]["dryback"] = st.number_input("드라이백 가중치", value=float(calib_cfg["weights"]["dryback"]), min_value=0.0, max_value=1.0, step=0.05, key="cal_w_dry")
+                with cal_c4:
+                    calib_cfg["weights"]["truss_leaf"] = st.number_input("화방·엽자세 가중치", value=float(calib_cfg["weights"]["truss_leaf"]), min_value=0.0, max_value=1.0, step=0.05, key="cal_w_truss")
+                with cal_c5:
+                    calib_cfg["weights"]["spad"] = st.number_input("엽색 SPAD 가중치", value=float(calib_cfg["weights"]["spad"]), min_value=0.0, max_value=1.0, step=0.05, key="cal_w_spad")
+
+                cal_b1, cal_b2, cal_b3 = st.columns(3)
+                with cal_b1:
+                    calib_cfg["cn_band"]["min"] = st.number_input("C/N 정상 하한", value=float(calib_cfg["cn_band"]["min"]), min_value=0.50, max_value=1.00, step=0.05, key="cal_cn_min")
+                with cal_b2:
+                    calib_cfg["cn_band"]["max"] = st.number_input("C/N 정상 상한", value=float(calib_cfg["cn_band"]["max"]), min_value=1.00, max_value=1.60, step=0.05, key="cal_cn_max")
+                with cal_b3:
+                    calib_cfg["guardrails"]["tr_index_min"] = st.number_input("T/R 안전 인터락 하한", value=float(calib_cfg["guardrails"]["tr_index_min"]), min_value=1.00, max_value=3.50, step=0.10, key="cal_tr_min")
+
+                st.download_button(
+                    label="📥 캘리브레이션 설정 다운로드 (crop_steering_calib.json)",
+                    data=json.dumps(calib_cfg, ensure_ascii=False, indent=2).encode("utf-8"),
+                    file_name="crop_steering_calib.json",
+                    mime="application/json",
+                    key="tab2_download_calib_json",
+                )
+
+            # 연동된 공통 지표 요약 바
+            def _num_or(val, fallback):
+                return float(val) if pd.notna(val) else float(fallback)
+
+            db_dli = _num_or(base_row.get("dli_daily"), 25.0)
+            db_t_mean = _num_or(base_row.get("t_mean"), 20.0)
+            db_t_day = _num_or(base_row.get("t_day"), db_t_mean + 3.0)
+            db_t_night = _num_or(base_row.get("t_night"), db_t_mean - 3.0)
+            db_vpd = _num_or(base_row.get("vpd_mean"), 1.3)
+            db_vwc = _num_or(base_row.get("vwc"), 60.0)
+            db_stem = _num_or(base_row.get("stem_diameter"), 11.0)
+            db_fruit = _num_or(base_row.get("fruit_load"), 70.0)
+            db_tr_idx = _num_or(base_row.get("tr_index"), 2.7)
+            db_cum_pn = _num_or(base_row.get("cum_pn_8w"), 700.0)
+            db_cwsi = _num_or(base_row.get("cwsi"), 0.2)
+            db_drain = _num_or(base_row.get("drainage_rate"), 30.0)
+
+            st.markdown(
+                f"""
+                <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:12px; padding:0.75rem 1rem; margin:0.5rem 0 0.85rem 0; font-size:0.8rem; color:#334155;">
+                    <strong style="color:#0f172a;">🔗 DB 공통 변수 자동 연계 ([{steer_zone}] {steer_week}주차):</strong>
+                    <code>dli_daily={db_dli:.1f}</code> · <code>t_mean={db_t_mean:.1f}°C</code> (주 {db_t_day:.1f} / 야 {db_t_night:.1f}) ·
+                    <code>vpd_mean={db_vpd:.2f} kPa</code> · <code>vwc={db_vwc:.1f}%</code> · <code>stem_diameter={db_stem:.2f} mm</code> ·
+                    <code>fruit_load={db_fruit:.1f}</code> · <code>cum_pn_8w={db_cum_pn:.1f}</code> · <code>tr_index={db_tr_idx:.3f}</code>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+
+            default_transp = _num_or(base_row.get("transpiration_daily"), round(max(1.2, min(5.5, db_dli * 0.11 + db_vpd * 0.45)), 2))
+            default_dryback = _num_or(base_row.get("night_dryback_pct"), round(max(5.0, min(18.0, 18.0 - (db_vwc - 55.0) * 0.45)), 1))
+            default_cum_pn_daily = _num_or(base_row.get("cum_pn_daily"), round(max(8.0, db_cum_pn / 56.0), 2))
+            default_n_supply = _num_or(base_row.get("n_supply_daily"), round(max(8.0, default_cum_pn_daily * (0.96 if db_stem > 11.4 else 1.02)), 2))
+            default_truss = _num_or(base_row.get("truss_dist_cm"), 16.5)
+            default_posture = int(_num_or(base_row.get("leaf_posture_code"), 0))
+            default_spad = _num_or(base_row.get("leaf_spad"), 46.0)
+            default_feed_ec = _num_or(base_row.get("feed_ec"), 2.6)
+            default_drain_ec = _num_or(base_row.get("drain_ec"), 3.4)
+            default_sc1 = _num_or(base_row.get("screen1_pct"), 15.0)
+            default_sc2 = _num_or(base_row.get("screen2_pct"), 10.0)
+
+            scol1, scol2, scol3 = st.columns(3, gap="medium")
+            with scol1:
+                st.markdown('<div class="sf-group-label">📏 GBI 형태 지표 (가중치 0.50)</div>', unsafe_allow_html=True)
+                in_stem = st.number_input("줄기 직경 stem_diameter (mm · 30%)", value=db_stem, step=0.1, key=f"t2_stem_{steer_zone}_{steer_week}")
+                in_truss = st.number_input("개화화방 거리 truss_dist_cm (cm · 10% 연계)", value=default_truss, step=0.5, key=f"t2_truss_{steer_zone}_{steer_week}")
+                in_posture = st.selectbox(
+                    "상부 엽자세 leaf_posture_code",
+                    options=[-1, 0, 1],
+                    index=[-1, 0, 1].index(default_posture) if default_posture in [-1, 0, 1] else 1,
+                    format_func=lambda v: {-1: "-1 (직립/생식)", 0: "0 (수평/균형)", 1: "+1 (처짐/영양과다)"}[v],
+                    key=f"t2_posture_{steer_zone}_{steer_week}",
+                )
+                in_spad = st.number_input("엽색 지수 leaf_spad (SPAD · 10%)", value=default_spad, step=0.5, key=f"t2_spad_{steer_zone}_{steer_week}")
+
+            with scol2:
+                st.markdown('<div class="sf-group-label">💧 GBI 대사 지표 (가중치 0.50)</div>', unsafe_allow_html=True)
+                in_transp = st.number_input("일일 증산량 transpiration_daily (L/m²/d · 25%)", value=default_transp, step=0.1, key=f"t2_transp_{steer_zone}_{steer_week}")
+                in_dryback = st.number_input("야간 드라이백 night_dryback_pct (% · 25%)", value=default_dryback, step=0.5, key=f"t2_dryback_{steer_zone}_{steer_week}")
+                in_vwc = st.number_input("현재 슬래브 VWC (%)", value=db_vwc, step=0.5, key=f"t2_vwc_{steer_zone}_{steer_week}")
+                in_tr_idx = st.number_input("T/R 균형 지수 tr_index (안전 인터락)", value=db_tr_idx, step=0.05, key=f"t2_tr_{steer_zone}_{steer_week}")
+
+            with scol3:
+                st.markdown('<div class="sf-group-label">⚖️ C/N율 · EC · 스크린 현재값</div>', unsafe_allow_html=True)
+                in_cum_pn_d = st.number_input("일일 순광합성 적산 cum_pn_daily", value=default_cum_pn_daily, step=0.5, key=f"t2_cpn_{steer_zone}_{steer_week}")
+                in_n_sup = st.number_input("일일 질소 공급량 n_supply_daily", value=default_n_supply, step=0.5, key=f"t2_nsup_{steer_zone}_{steer_week}")
+                ec_c1, ec_c2 = st.columns(2)
+                with ec_c1:
+                    in_feed_ec = st.number_input("공급 EC (feed_ec)", value=default_feed_ec, step=0.1, key=f"t2_fec_{steer_zone}_{steer_week}")
+                    in_sc1 = st.number_input("1차 스크린 (%)", value=default_sc1, step=5.0, key=f"t2_sc1_{steer_zone}_{steer_week}")
+                with ec_c2:
+                    in_drain_ec = st.number_input("배액 EC (drain_ec)", value=default_drain_ec, step=0.1, key=f"t2_dec_{steer_zone}_{steer_week}")
+                    in_sc2 = st.number_input("2차 스크린 (%)", value=default_sc2, step=5.0, key=f"t2_sc2_{steer_zone}_{steer_week}")
+
+            steer_res = compute_crop_steering(
+                {
+                    "stem_diameter": in_stem,
+                    "ref_stem_diameter": ref_stem_val,
+                    "truss_dist_cm": in_truss,
+                    "leaf_posture_code": in_posture,
+                    "leaf_spad": in_spad,
+                    "transpiration_daily": in_transp,
+                    "night_dryback_pct": in_dryback,
+                    "cum_pn_daily": in_cum_pn_d,
+                    "n_supply_daily": in_n_sup,
+                    "tr_index": in_tr_idx,
+                    "cwsi": db_cwsi,
+                    "vwc": in_vwc,
+                    "t_mean": db_t_mean,
+                    "t_day": db_t_day,
+                    "t_night": db_t_night,
+                    "dli_daily": db_dli,
+                    "feed_ec": in_feed_ec,
+                    "drain_ec": in_drain_ec,
+                    "screen1_pct": in_sc1,
+                    "screen2_pct": in_sc2,
+                },
+                calib_cfg,
+            )
+
+            st.markdown("<div style='height:0.65rem;'></div>", unsafe_allow_html=True)
+
+            # [1단계] GBI 5대 지표 진단 결과
+            st.markdown('<div class="sf-group-label">📐 [1단계] GBI 5대 지표 진단 (gbi_score = 0.30·D + 0.25·T + 0.25·W + 0.10·A + 0.10·C)</div>', unsafe_allow_html=True)
+            g_col1, g_col2 = st.columns([1.05, 1.4], gap="large")
+            with g_col1:
+                stage_val = steer_res["steering_stage"]
+                stage_palette = {
+                    "GEN_2": ("#fef2f2", "#dc2626", "🔥 GEN_2 (강한 생식 조향)"),
+                    "GEN_1": ("#fffbeb", "#d97706", "🌤️ GEN_1 (1단계 생식 조향)"),
+                    "STANDBY": ("#eff6ff", "#2563eb", "✅ STANDBY (균형 유지 / 종료)"),
+                    "VEG_1": ("#ecfeff", "#0284c7", "💧 VEG_1 (1단계 영양 조향)"),
+                    "VEG_2": ("#eff6ff", "#1d4ed8", "🌿 VEG_2 (강한 영양 조향)"),
+                }
+                st_bg, st_bd, st_label = stage_palette.get(stage_val, ("#eff6ff", "#2563eb", stage_val))
+                st.markdown(
+                    f"""
+                    <div style="background:{st_bg}; border:1px solid {st_bd}44; border-left:5px solid {st_bd}; border-radius:12px; padding:1rem 1.15rem;">
+                        <div style="font-size:0.78rem; font-weight:700; color:#475569;">최종 생육 밸런스 지수 (gbi_score) &amp; 조향 단계</div>
+                        <div style="font-size:1.75rem; font-weight:800; color:{st_bd}; margin:0.2rem 0;">
+                            {steer_res['gbi_score']:+.4f}
+                            <span style="font-size:0.95rem; margin-left:0.5rem; background:{st_bd}; color:#ffffff; padding:0.2rem 0.65rem; border-radius:9999px;">{st_label}</span>
+                        </div>
+                        <div style="font-size:0.84rem; font-weight:600; color:#0f172a; margin-top:0.3rem;">
+                            진단 소견: {steer_res['tendency_label']}
+                        </div>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
+            with g_col2:
+                gbi_df = pd.DataFrame([
+                    {"지표": "D · 줄기 직경 (stem_diameter)", "가중치": "0.30", "편차 점수 (-0.5~+0.5)": steer_res["gbi_stem_score"], "가중 기여": round(calib_cfg["weights"]["stem"] * steer_res["gbi_stem_score"], 4)},
+                    {"지표": "T · 일일 증산량 (transpiration_daily)", "가중치": "0.25", "편차 점수 (-0.5~+0.5)": steer_res["gbi_transp_score"], "가중 기여": round(calib_cfg["weights"]["transpiration"] * steer_res["gbi_transp_score"], 4)},
+                    {"지표": "W · 야간 드라이백 (night_dryback_pct)", "가중치": "0.25", "편차 점수 (-0.5~+0.5)": steer_res["gbi_dryback_score"], "가중 기여": round(calib_cfg["weights"]["dryback"] * steer_res["gbi_dryback_score"], 4)},
+                    {"지표": "A · 화방거리·엽자세 (truss_dist_cm, posture)", "가중치": "0.10", "편차 점수 (-0.5~+0.5)": steer_res["gbi_truss_leaf_score"], "가중 기여": round(calib_cfg["weights"]["truss_leaf"] * steer_res["gbi_truss_leaf_score"], 4)},
+                    {"지표": "C · 엽색 SPAD (leaf_spad)", "가중치": "0.10", "편차 점수 (-0.5~+0.5)": steer_res["gbi_spad_score"], "가중 기여": round(calib_cfg["weights"]["spad"] * steer_res["gbi_spad_score"], 4)},
+                ])
+                st.dataframe(gbi_df, use_container_width=True, hide_index=True)
+
+            # [2단계] 5대 조향 레버 처방 & [3단계] C/N율 · T/R 안전 인터락
+            st.markdown('<div class="sf-group-label">🎛️ [2단계] 5대 조향 레버 목표 처방 &amp; [3단계] C/N율 강도·종료 판정</div>', unsafe_allow_html=True)
+            lever_df = pd.DataFrame([
+                {"조향 레버": "1. 주야간 온도교차 (dif_temp / t_day · t_night)", "현재값": f"{db_t_day - db_t_night:.2f}°C ({db_t_day:.1f}/{db_t_night:.1f})", "처방 목표값": f"{steer_res['target_dif_temp']:.2f}°C ({steer_res['target_t_day']:.1f}/{steer_res['target_t_night']:.1f})"},
+                {"조향 레버": "2. 근권 수분함량 (vwc)", "현재값": f"{in_vwc:.1f}%", "처방 목표값": f"{steer_res['target_vwc']:.1f}%"},
+                {"조향 레버": "3. 야간 드라이백 (night_dryback_pct)", "현재값": f"{in_dryback:.1f}%", "처방 목표값": f"{steer_res['target_night_dryback_pct']:.1f}%"},
+                {"조향 레버": "4. 양액·배액 EC (feed_ec / drain_ec)", "현재값": f"{in_feed_ec:.2f} / {in_drain_ec:.2f} dS/m", "처방 목표값": f"{steer_res['target_feed_ec']:.2f} / {steer_res['target_drain_ec']:.2f} dS/m"},
+                {"조향 레버": "5. 스크린·광온비 (screen1_pct · screen2_pct · rtr)", "현재값": f"{in_sc1:.0f}% · {in_sc2:.0f}% · {(db_dli*10/max(db_t_mean,1)):.2f}", "처방 목표값": f"{steer_res['target_screen1_pct']:.1f}% · {steer_res['target_screen2_pct']:.1f}% · {steer_res['target_rtr']:.2f}"},
+            ])
+            lv_c1, lv_c2 = st.columns([1.35, 1], gap="large")
+            with lv_c1:
+                st.dataframe(lever_df, use_container_width=True, hide_index=True)
+            with lv_c2:
+                cn_ok = calib_cfg["cn_band"]["min"] <= steer_res["cn_ratio"] <= calib_cfg["cn_band"]["max"]
+                cn_bg = "#eff6ff" if cn_ok else "#fffbeb"
+                cn_bd = "#2563eb" if cn_ok else "#d97706"
+                gr_bg = "#fef2f2" if steer_res["guardrail_triggered"] else "#f8fafc"
+                gr_bd = "#dc2626" if steer_res["guardrail_triggered"] else "#cbd5e1"
+                st.markdown(
+                    f"""
+                    <div style="background:{cn_bg}; border:1px solid {cn_bd}55; border-left:4px solid {cn_bd}; border-radius:10px; padding:0.75rem 0.95rem; margin-bottom:0.55rem; font-size:0.82rem;">
+                        <strong style="color:#0f172a;">⚖️ C/N율 강도·종료 판정</strong> (<code>cn_ratio = {steer_res['cn_ratio']:.3f}</code> · 활성: <code>{steer_res['steering_active']}</code>)<br/>
+                        <span style="color:#334155;">{steer_res['cn_status']}</span>
+                    </div>
+                    <div style="background:{gr_bg}; border:1px solid {gr_bd}; border-radius:10px; padding:0.75rem 0.95rem; font-size:0.82rem;">
+                        <strong style="color:#0f172a;">🛡️ T/R 안전 인터락 상태</strong> (<code>tr_index = {in_tr_idx:.3f}</code>)<br/>
+                        <span style="color:#334155;">{steer_res['steering_guardrail']}</span>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
+
+            save_col1, save_col2 = st.columns(2, gap="medium")
+            with save_col1:
+                if st.button("💾 4.2 생육 조향 결과 통합 DB 저장", key="tab2_save_steering_btn", use_container_width=True):
+                    conn = sqlite3.connect(DB_NAME)
+                    df_save = pd.read_sql("SELECT * FROM yield_swing_data", conn)
+                    df_save = ensure_steering_columns(normalize_master_columns(df_save))
+                    mask_row = (df_save["zone_id"] == steer_zone) & (df_save["week_no"] == steer_week)
+                    now_ts = datetime.now().isoformat(timespec="seconds")
+                    update_fields = {
+                        "stem_diameter": in_stem,
+                        "vwc": in_vwc,
+                        "tr_index": in_tr_idx,
+                        "dif_temp": steer_res["target_dif_temp"],
+                        "rtr": steer_res["target_rtr"],
+                        "cum_pn_daily": in_cum_pn_d,
+                        "n_supply_daily": in_n_sup,
+                        "cn_ratio": steer_res["cn_ratio"],
+                        "truss_dist_cm": in_truss,
+                        "leaf_posture_code": int(in_posture),
+                        "leaf_spad": in_spad,
+                        "transpiration_daily": in_transp,
+                        "night_dryback_pct": in_dryback,
+                        "feed_ec": in_feed_ec,
+                        "drain_ec": in_drain_ec,
+                        "screen1_pct": in_sc1,
+                        "screen2_pct": in_sc2,
+                        "gbi_stem_score": steer_res["gbi_stem_score"],
+                        "gbi_truss_leaf_score": steer_res["gbi_truss_leaf_score"],
+                        "gbi_spad_score": steer_res["gbi_spad_score"],
+                        "gbi_transp_score": steer_res["gbi_transp_score"],
+                        "gbi_dryback_score": steer_res["gbi_dryback_score"],
+                        "gbi_score": steer_res["gbi_score"],
+                        "steering_stage": steer_res["steering_stage"],
+                        "steering_active": bool(steer_res["steering_active"]),
+                        "steering_gain": steer_res["steering_gain"],
+                        "steering_guardrail": steer_res["steering_guardrail"],
+                        "steering_updated_at": now_ts,
+                    }
+                    if mask_row.any():
+                        for uk, uv in update_fields.items():
+                            df_save.loc[mask_row, uk] = uv
+                    df_save.to_sql("yield_swing_data", conn, index=False, if_exists="replace")
+                    conn.close()
+                    st.success(f"✅ [{steer_zone}] {steer_week}주차 4.2 생육 조향 결과({steer_res['steering_stage']}, GBI {steer_res['gbi_score']:+.3f})가 통합 DB에 저장되었습니다!")
+
+            steering_plan_payload = {
+                "schema_version": "4.8.1",
+                "source_app": "crop_steering_4_2",
+                "zone_id": steer_zone,
+                "week_no": int(steer_week),
+                "timestamp": datetime.now().isoformat(timespec="seconds"),
+                "steering_stage": steer_res["steering_stage"],
+                "steering_active": bool(steer_res["steering_active"]),
+                "steering_gain": steer_res["steering_gain"],
+                "gbi_score": steer_res["gbi_score"],
+                "gbi_components": {
+                    "gbi_stem_score": steer_res["gbi_stem_score"],
+                    "gbi_transp_score": steer_res["gbi_transp_score"],
+                    "gbi_dryback_score": steer_res["gbi_dryback_score"],
+                    "gbi_truss_leaf_score": steer_res["gbi_truss_leaf_score"],
+                    "gbi_spad_score": steer_res["gbi_spad_score"],
+                },
+                "rtr": steer_res["target_rtr"],
+                "cn_ratio": steer_res["cn_ratio"],
+                "tr_index": round(in_tr_idx, 3),
+                "dif_temp": steer_res["target_dif_temp"],
+                "levers": {
+                    "t_day": steer_res["target_t_day"],
+                    "t_night": steer_res["target_t_night"],
+                    "vwc": steer_res["target_vwc"],
+                    "night_dryback_pct": steer_res["target_night_dryback_pct"],
+                    "feed_ec": steer_res["target_feed_ec"],
+                    "drain_ec": steer_res["target_drain_ec"],
+                    "screen1_pct": steer_res["target_screen1_pct"],
+                    "screen2_pct": steer_res["target_screen2_pct"],
+                },
+                "guardrail": steer_res["steering_guardrail"],
+            }
+            with save_col2:
+                st.download_button(
+                    label="📤 조향 처방 교환 JSON 다운로드 (steering_plan.json)",
+                    data=json.dumps(steering_plan_payload, ensure_ascii=False, indent=2).encode("utf-8"),
+                    file_name="steering_plan.json",
+                    mime="application/json",
+                    key="tab2_download_steering_json",
+                    use_container_width=True,
+                )
+
+with tab3:
     with st.container(border=True):
         st.markdown(
             """
@@ -934,7 +1645,7 @@ with tab2:
             </div>
             <p style="font-size:0.9rem; color:#475569; margin-bottom:1rem;">
                 스마트팜 센서 및 생육 측정 원천 데이터가 담긴 CSV 또는 Excel 파일을 업로드하면,
-                <strong>4.8.1절 공식</strong>에 따른 파생 변수와 스윙 지수가 자동으로 연산되어 통합 DB에 반영됩니다.
+                마스터 변수코드 자동 정규화 및 <strong>4.8.1절 공식</strong>에 따른 파생 변수와 스윙 지수가 자동 연산되어 통합 DB에 반영됩니다.
             </p>
             """,
             unsafe_allow_html=True,
@@ -943,7 +1654,7 @@ with tab2:
         uploaded_file = st.file_uploader(
             "원천 데이터 파일 업로드 (CSV 또는 Excel)",
             type=["csv", "xlsx"],
-            key="tab2_file_uploader"
+            key="tab3_file_uploader"
         )
 
         if uploaded_file is not None:
@@ -965,11 +1676,18 @@ with tab2:
                 )
                 st.dataframe(df_upload, use_container_width=True, height=300)
 
-                if st.button("🚀 4.8.1절 공식 적용 및 자동 연산 실행", key="tab2_calc_button", use_container_width=True):
+                if st.button("🚀 4.8.1절 공식 적용 및 자동 연산 실행", key="tab3_calc_button", use_container_width=True):
                     df_processed = calculate_derived_variables(df_upload)
                     conn = sqlite3.connect(DB_NAME)
                     df_processed.to_sql("yield_swing_data", conn, index=False, if_exists="replace")
                     conn.close()
+                    clear_tab2_widget_cache()
+                    if not df_processed.empty:
+                        sync_active_target(
+                            str(df_processed["zone_id"].iloc[0]),
+                            int(df_processed["week_no"].max()),
+                            sync_widgets=True,
+                        )
                     st.success(f"🎉 총 {len(df_processed):,}주차 데이터 자동 연산 및 DB 저장 완료!")
 
                     st.markdown("---")
@@ -981,7 +1699,7 @@ with tab2:
                                 ⬜ 원천 입력 데이터
                             </span>
                             <span style="display:inline-flex; align-items:center; gap:0.35rem; padding:0.25rem 0.7rem; border-radius:9999px; font-size:0.75rem; font-weight:700; background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe;">
-                                🔵 파란색 강조: 4.8.1절 자동 연산 데이터 (순광합성량 8주 적산, 7주 시차 광량, 평균 단과중, T/R율, 스윙 지수)
+                                🔵 파란색 강조: 4.8.1절 자동 연산 데이터 (순광합성량 8주 적산, 7주 시차 광량, 평균 단과중, T/R 지수, 스윙 지수)
                             </span>
                         </div>
                         """,
@@ -1002,12 +1720,12 @@ with tab2:
         else:
             st.info("💡 안내: 상단의 **Browse files** 버튼을 클릭하여 원천 CSV 또는 Excel 파일을 업로드해 주세요.")
 
-with tab3:
+with tab4:
     with st.container(border=True):
         st.markdown(
             """
             <div class="sf-section-header">
-                <h3 class="sf-section-title">📊 현재 저장된 스마트팜 통합 DB 조회 (연산 결과 반영)</h3>
+                <h3 class="sf-section-title">📊 현재 저장된 스마트팜 통합 DB 조회 (4.8.1 연산 &amp; 4.2 조향 이력 연계)</h3>
                 <span class="sf-pill sf-pill-blue">smartfarm_yield_swing.db</span>
             </div>
             """,
@@ -1019,14 +1737,29 @@ with tab3:
             df_db = pd.read_sql("SELECT * FROM yield_swing_data", conn)
             conn.close()
 
-            df_db = normalize_master_columns(df_db)
+            df_db = ensure_steering_columns(normalize_master_columns(df_db))
             max_week = int(df_db["week_no"].max()) if not df_db.empty else 0
-            st.info(f"✅ **[DB 연동 완료]** 총 {len(df_db):,}행의 4.8.1절 자동 연산 결과가 반영되어 있습니다. (수집 범위: 1 ~ {max_week}주차)")
+            steered_df = df_db[df_db["steering_stage"].notna()] if not df_db.empty else pd.DataFrame()
+            st.info(
+                f"✅ **[DB 연동 완료]** 총 {len(df_db):,}행의 4.8.1절 연산 결과 및 "
+                f"{len(steered_df):,}건의 4.2 생육 조향 이력이 반영되어 있습니다. (수집 범위: 1 ~ {max_week}주차)"
+            )
+
+            if not steered_df.empty:
+                st.markdown('<div class="sf-group-label">🌿 4.2 생육 조향 저장 이력 요약 (구역·주차별 상태)</div>', unsafe_allow_html=True)
+                steer_hist_cols = [c for c in ["zone_id", "week_no", "steering_stage", "steering_active", "gbi_score", "cn_ratio", "tr_index", "dif_temp", "steering_guardrail", "steering_updated_at"] if c in steered_df.columns]
+                st.dataframe(
+                    steered_df[steer_hist_cols].sort_values(["zone_id", "week_no"], ascending=[True, False]).rename(columns=FACTOR_LABELS),
+                    use_container_width=True,
+                    height=180,
+                    hide_index=True,
+                )
+
             st.markdown(
                 """
-                <div style="display:flex; flex-wrap:wrap; align-items:center; gap:0.5rem; margin-bottom:0.6rem;">
+                <div style="display:flex; flex-wrap:wrap; align-items:center; gap:0.5rem; margin:0.4rem 0 0.6rem 0;">
                     <span style="display:inline-flex; align-items:center; gap:0.35rem; padding:0.25rem 0.7rem; border-radius:9999px; font-size:0.75rem; font-weight:700; background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe;">
-                        🔵 파란색 강조 열: 4.8.1절 공식 자동 연산(파생) 데이터
+                        🔵 파란색 강조 열: 4.8.1절 자동 연산 &amp; 4.2 조향 연계 데이터
                     </span>
                 </div>
                 """,
@@ -1035,7 +1768,7 @@ with tab3:
 
             df_db_renamed = df_db.rename(columns=FACTOR_LABELS)
             styled_db = style_derived_columns(df_db_renamed)
-            st.dataframe(styled_db, use_container_width=True, height=450)
+            st.dataframe(styled_db, use_container_width=True, height=430)
 
             st.markdown("<div style='height:0.5rem;'></div>", unsafe_allow_html=True)
             csv = df_db.to_csv(index=False).encode("utf-8-sig")
@@ -1048,7 +1781,7 @@ with tab3:
         else:
             st.info("아직 저장된 데이터가 없습니다.")
 
-with tab4:
+with tab5:
     with st.container(border=True):
         st.markdown(
             """
@@ -1067,7 +1800,7 @@ with tab4:
             df_chart = pd.read_sql("SELECT * FROM yield_swing_data", conn)
             conn.close()
 
-            df_chart = normalize_master_columns(df_chart)
+            df_chart = ensure_steering_columns(normalize_master_columns(df_chart))
             if df_chart.empty:
                 st.info("DB에 시각화할 데이터가 없습니다.")
             else:
@@ -1461,16 +2194,17 @@ with tab4:
                             height=350
                         )
 
-with tab5:
+with tab6:
     with st.container(border=True):
         st.markdown(
             """
             <div class="sf-section-header">
-                <h3 class="sf-section-title">🔍 FAS-D 2단계 계층적 스윙 진단 시스템</h3>
-                <span class="sf-pill sf-pill-blue">Macro-Micro Pearson Diagnostic</span>
+                <h3 class="sf-section-title">🔍 FAS-D 2단계 계층적 스윙 진단 시스템 (4.2 조향 이력 연계)</h3>
+                <span class="sf-pill sf-pill-blue">Macro-Micro Pearson Diagnostic · 7주 시차 &amp; 조향 역추적</span>
             </div>
             <p style="font-size:0.9rem; color:#475569; margin-bottom:1rem;">
-                실제 데이터가 수집된 주차 범위 내에서 스윙 발생 주차를 탐지하고 1·2단계 피어슨 상관분석 및 7주 시차 리드타임 추적을 수행합니다.
+                실제 데이터가 수집된 주차 범위 내에서 스윙 발생 주차를 탐지하고 1·2단계 피어슨 상관분석, 7주 시차 리드타임 추적,
+                그리고 <strong>당시 및 6~8주 전 4.2 생육 조향 상태·원천 지표 편차 대조</strong>를 수행합니다.
             </p>
             """,
             unsafe_allow_html=True,
@@ -1483,7 +2217,7 @@ with tab5:
             df_analysis = pd.read_sql("SELECT * FROM yield_swing_data", conn)
             conn.close()
 
-            df_analysis = normalize_master_columns(df_analysis)
+            df_analysis = ensure_steering_columns(normalize_master_columns(df_analysis))
             if df_analysis.empty:
                 st.warning("⚠️ DB에 저장된 데이터가 없습니다.")
             else:
@@ -1497,8 +2231,11 @@ with tab5:
                 )
 
                 if len(swing_alert_df) > 0:
+                    alert_cols = ["zone_id", "week_no", "y_actual", "ma_3week", "swing_index", "cum_pn_8w", "tr_index"]
+                    if "steering_stage" in swing_alert_df.columns:
+                        alert_cols.extend(["steering_stage", "gbi_score"])
                     st.dataframe(
-                        swing_alert_df[["zone_id", "week_no", "y_actual", "ma_3week", "swing_index", "cum_pn_8w", "tr_index"]].rename(columns=FACTOR_LABELS),
+                        swing_alert_df[alert_cols].rename(columns=FACTOR_LABELS),
                         use_container_width=True,
                         height=220
                     )
@@ -1508,24 +2245,37 @@ with tab5:
                 st.markdown("---")
                 st.markdown('<div class="sf-group-label">🎯 재배사 진단 타겟 주차 선택 및 2단계 상관분석</div>', unsafe_allow_html=True)
 
-                zones = df_analysis["zone_id"].unique().tolist()
+                zones = sorted(df_analysis["zone_id"].dropna().unique().tolist())
                 if len(zones) > 0:
+                    if st.session_state.get("tab6_zone_select") not in zones:
+                        st.session_state["tab6_zone_select"] = (
+                            st.session_state["active_zone_id"]
+                            if st.session_state["active_zone_id"] in zones
+                            else zones[0]
+                        )
                     col_sel1, col_sel2 = st.columns(2, gap="medium")
                     with col_sel1:
-                        selected_zone = st.selectbox("진단 구역 선택", zones, key="tab5_zone_select")
+                        selected_zone = st.selectbox("진단 구역 선택 (전역 세션 연동)", zones, key="tab6_zone_select")
                     with col_sel2:
-                        available_weeks = sorted(df_analysis[df_analysis["zone_id"] == selected_zone]["week_no"].unique().tolist())
+                        available_weeks = sorted(df_analysis[df_analysis["zone_id"] == selected_zone]["week_no"].astype(int).unique().tolist())
                         if available_weeks:
-                            default_idx = len(available_weeks) - 1
-                            selected_week = st.selectbox(
-                                f"진단 주차 선택 (수집된 주차: 1 ~ {max_collected_week}주차)",
-                                available_weeks,
-                                index=default_idx,
-                                key="tab5_week_select"
+                            if st.session_state.get("tab6_week_select") not in available_weeks:
+                                st.session_state["tab6_week_select"] = (
+                                    int(st.session_state["active_week_no"])
+                                    if int(st.session_state["active_week_no"]) in available_weeks
+                                    else available_weeks[-1]
+                                )
+                            selected_week = int(
+                                st.selectbox(
+                                    f"진단 주차 선택 (수집된 주차: 1 ~ {max_collected_week}주차 · 전역 연동)",
+                                    available_weeks,
+                                    key="tab6_week_select"
+                                )
                             )
                         else:
                             selected_week = 1
-                            st.selectbox("진단 주차 선택", [1], key="tab5_week_select_empty")
+                            st.selectbox("진단 주차 선택", [1], key="tab6_week_select_empty")
+                    sync_active_target(selected_zone, selected_week, sync_widgets=False)
 
                     target_rows = df_analysis[(df_analysis["zone_id"] == selected_zone) & (df_analysis["week_no"] == selected_week)]
 
@@ -1576,18 +2326,61 @@ with tab5:
                                 max_value=0.80,
                                 value=0.40,
                                 step=0.05,
-                                key="tab5_r_threshold",
+                                key="tab6_r_threshold",
                             )
                         with th_col2:
                             p_threshold = st.selectbox(
                                 "유의수준 임계값 (p-value < α)",
                                 options=[0.05, 0.01, 0.10],
                                 index=0,
-                                key="tab5_p_threshold",
+                                key="tab6_p_threshold",
                             )
 
-                        if st.button("🔬 2단계 계층적 상관분석(Macro-Micro) 실행", key="tab5_analysis_button", use_container_width=True):
-                            zone_df = df_analysis[df_analysis["zone_id"] == selected_zone].sort_values("week_no")
+                        # 4.2 생육 조향 이력 & 원천 지표 편차 대조 (당해주차 + 6~8주 전)
+                        st.markdown('<div class="sf-group-label">🌿 [조향 역추적] 당해주차 및 6~8주 전(t-8 ~ t-6) 4.2 생육 조향 상태 &amp; 원천 지표 편차 대조</div>', unsafe_allow_html=True)
+                        trace_weeks = sorted(list({selected_week} | {selected_week - k for k in (8, 7, 6) if selected_week - k >= 1}))
+                        trace_rows = []
+                        zone_diag_df = df_analysis[df_analysis["zone_id"] == selected_zone].sort_values("week_no")
+                        for tw in trace_weeks:
+                            t_sub = zone_diag_df[zone_diag_df["week_no"] == tw]
+                            if t_sub.empty:
+                                continue
+                            tr_r = t_sub.iloc[0]
+                            rel_tag = "당해주차 (t)" if tw == selected_week else f"{selected_week - tw}주 전 (t-{selected_week - tw})"
+                            # 기준선 대비 원천 지표 편차 (dli_daily, t_mean)
+                            dli_ref_v = float(zone_diag_df["dli_daily"].mean())
+                            t_ref_v = float(zone_diag_df["t_mean"].mean())
+                            if not df_bench.empty and "week_no" in df_bench.columns:
+                                b_tw = df_bench[df_bench["week_no"] == tw]
+                                if "zone_id" in df_bench.columns and not b_tw[b_tw["zone_id"] == selected_zone].empty:
+                                    b_tw = b_tw[b_tw["zone_id"] == selected_zone]
+                                if not b_tw.empty:
+                                    if "st_dli_daily" in b_tw.columns and pd.notna(b_tw["st_dli_daily"].iloc[0]):
+                                        dli_ref_v = float(b_tw["st_dli_daily"].iloc[0])
+                                    if "st_t_mean" in b_tw.columns and pd.notna(b_tw["st_t_mean"].iloc[0]):
+                                        t_ref_v = float(b_tw["st_t_mean"].iloc[0])
+
+                            s_stage = tr_r.get("steering_stage")
+                            has_stage = pd.notna(s_stage) and str(s_stage).strip() not in ("", "None", "nan")
+                            s_gbi = tr_r.get("gbi_score")
+                            s_cn = tr_r.get("cn_ratio")
+                            trace_rows.append({
+                                "시점 구분": rel_tag,
+                                "주차": f"{tw}주차",
+                                "4.2 조향 단계": str(s_stage).strip() if has_stage else "미기록 (Tab 2 미실행)",
+                                "GBI 지수": f"{float(s_gbi):+.3f}" if pd.notna(s_gbi) else "-",
+                                "C/N율": f"{float(s_cn):.2f}" if pd.notna(s_cn) else "-",
+                                "T/R 지수": f"{float(tr_r['tr_index']):.3f}" if pd.notna(tr_r.get("tr_index")) else "-",
+                                "DLI 편차 (vs 기준)": f"{float(tr_r['dli_daily']) - dli_ref_v:+.2f}",
+                                "평균온도 편차 (vs 기준)": f"{float(tr_r['t_mean']) - t_ref_v:+.2f}°C",
+                                "VWC (%)": f"{float(tr_r['vwc']):.1f}" if pd.notna(tr_r.get("vwc")) else "-",
+                            })
+
+                        if trace_rows:
+                            st.dataframe(pd.DataFrame(trace_rows), use_container_width=True, hide_index=True)
+
+                        if st.button("🔬 2단계 계층적 상관분석(Macro-Micro) 실행", key="tab6_analysis_button", use_container_width=True):
+                            zone_df = zone_diag_df
 
                             st.markdown("---")
                             macro_vars = ["x1_cum_dli_8w", "gdd_8w", "fli", "cum_pn_8w", "tr_index", "w_avg"]
@@ -1682,17 +2475,36 @@ with tab5:
 
                                 if len(lag_row) > 0:
                                     l_row = lag_row.iloc[0]
+                                    lag_stage = l_row.get("steering_stage")
+                                    has_lag_stage = pd.notna(lag_stage) and str(lag_stage).strip() not in ("", "None", "nan")
+                                    lag_gbi = l_row.get("gbi_score")
+                                    lag_cn = l_row.get("cn_ratio")
+                                    curr_stage = target_row.get("steering_stage")
+                                    has_curr_stage = pd.notna(curr_stage) and str(curr_stage).strip() not in ("", "None", "nan")
+                                    steer_trace_note = (
+                                        f"7주 전 조향 상태는 <code>{str(lag_stage).strip()}</code>"
+                                        + (f"(GBI <code>{float(lag_gbi):+.3f}</code>" if pd.notna(lag_gbi) else "(")
+                                        + (f", C/N <code>{float(lag_cn):.2f}</code>)" if pd.notna(lag_cn) else ")")
+                                        if has_lag_stage
+                                        else "7주 전 4.2 조향 이력은 미기록 상태이며"
+                                    )
+                                    curr_steer_note = (
+                                        f", 당해주차 조향 단계는 <code>{str(curr_stage).strip()}</code>입니다."
+                                        if has_curr_stage
+                                        else "입니다."
+                                    )
                                     st.markdown(
                                         f"""
                                         <div class="sf-insight-card">
-                                            <strong>💡 엔지니어링 인사이트 (7주 시차 리드타임 분석)</strong><br/>
+                                            <strong>💡 엔지니어링 인사이트 (7주 시차 리드타임 &amp; 4.2 조향 이력 대조 분석)</strong><br/>
                                             현재 <strong>{selected_week}주차</strong> 수확량 스윙의 1단계 핵심 병목 인자는
                                             <strong>[ {top_factor_name} ]</strong> (<code>r = {top_r:.4f}</code>)로 진단되었습니다.<br/>
                                             이를 2단계 원천 센서 추적(최대 상관 원천 변수: <strong>{top_micro_name}</strong>, <code>r = {top_micro_r:.4f}</code>) 및
                                             작물의 생리적 발달 시차인 7주 전(<strong>{lag_week}주차</strong>) 데이터로 연결한 결과,
                                             7주 전 일일 광량(<code>dli_daily</code>)은 <code>{l_row['dli_daily']:.2f}</code>,
                                             평균온도(<code>t_mean</code>)는 <code>{l_row['t_mean']:.2f}</code>(당해주차 일일 광량 <code>{current_dli:.2f}</code>)로 나타났습니다.<br/>
-                                            즉, <strong>7주 전({lag_week}주차)의 광·온도 환경 제어 편차</strong>가 누적되어
+                                            또한 {steer_trace_note}{curr_steer_note}
+                                            즉, <strong>7주 전({lag_week}주차)의 광·온도 환경 제어 편차와 당시 조향 밸런스</strong>가 누적되어
                                             현재 <strong>{selected_week}주차</strong>의 <strong>{top_factor_name}</strong> 생리적 부하 및 수확량 스윙을 유발한
                                             <strong>근본 원인(Root Cause)</strong>으로 작용했습니다.
                                         </div>
@@ -1702,12 +2514,12 @@ with tab5:
                                 else:
                                     st.info("7주 전 과거 데이터 구간이 충분하지 않습니다.")
 
-with tab6:
+with tab7:
     with st.container(border=True):
         st.markdown(
             """
             <div class="sf-section-header">
-                <h3 class="sf-section-title">🔮 ML 수확량 & 단기 스윙 예측 (3차 고도화 · 홀드아웃 검증 + 예측 편향 보정)</h3>
+                <h3 class="sf-section-title">🔮 ML 수확량 &amp; 단기 스윙 예측 (4.8.2 · 홀드아웃 검증 + 예측 편향 보정)</h3>
                 <span class="sf-pill sf-pill-blue">9-Feature Lag Rollout · 홀드아웃 3주 검증 · 엔탈피 공조 권고</span>
             </div>
             <p style="font-size:0.9rem; color:#475569; margin-bottom:1rem;">
@@ -1722,20 +2534,26 @@ with tab6:
         if not SKLEARN_AVAILABLE:
             st.error("⚠️ `scikit-learn>=1.3.0` 패키지가 설치되어 있지 않습니다. `requirements.txt`를 확인한 뒤 설치해 주세요.")
         elif not os.path.exists(DB_NAME):
-            st.warning("⚠️ 저장된 DB가 없습니다. Tab 1 또는 Tab 2에서 데이터를 먼저 등록해 주세요.")
+            st.warning("⚠️ 저장된 DB가 없습니다. Tab 1 또는 Tab 3에서 데이터를 먼저 등록해 주세요.")
         else:
             conn = sqlite3.connect(DB_NAME)
             df_ml_all = pd.read_sql("SELECT * FROM yield_swing_data", conn)
             conn.close()
 
-            df_ml_all = normalize_master_columns(df_ml_all)
+            df_ml_all = ensure_steering_columns(normalize_master_columns(df_ml_all))
             if df_ml_all.empty:
                 st.warning("⚠️ DB에 저장된 데이터가 없습니다. 데이터를 먼저 업로드해 주세요.")
             else:
                 ml_zones = sorted(df_ml_all["zone_id"].dropna().unique().tolist())
+                if st.session_state.get("tab7_zone_select") not in ml_zones:
+                    st.session_state["tab7_zone_select"] = (
+                        st.session_state["active_zone_id"]
+                        if st.session_state["active_zone_id"] in ml_zones
+                        else ml_zones[0]
+                    )
                 sel_c1, sel_c2 = st.columns(2, gap="medium")
                 with sel_c1:
-                    ml_zone = st.selectbox("예측 대상 구역 선택", ml_zones, key="tab6_zone_select")
+                    ml_zone = st.selectbox("예측 대상 구역 선택 (전역 세션 연동)", ml_zones, key="tab7_zone_select")
                 zone_full_df = (
                     df_ml_all[df_ml_all["zone_id"] == ml_zone]
                     .sort_values("week_no")
@@ -1746,19 +2564,26 @@ with tab6:
 
                 with sel_c2:
                     if zone_weeks:
-                        default_w_idx = zone_weeks.index(20) if 20 in zone_weeks else len(zone_weeks) - 1
+                        if st.session_state.get("tab7_base_week_select") not in zone_weeks:
+                            act_w = int(st.session_state["active_week_no"])
+                            if act_w in zone_weeks and act_w >= 8:
+                                st.session_state["tab7_base_week_select"] = act_w
+                            elif 20 in zone_weeks:
+                                st.session_state["tab7_base_week_select"] = 20
+                            else:
+                                st.session_state["tab7_base_week_select"] = zone_weeks[-1]
                         base_week = int(
                             st.selectbox(
-                                "기준 현재 주차 선택 (선택 주차까지만 학습 데이터로 사용)",
+                                "기준 현재 주차 선택 (선택 주차까지만 학습 데이터로 사용 · 전역 연동)",
                                 zone_weeks,
-                                index=default_w_idx,
                                 format_func=lambda w: f"{w}주차 기준",
-                                key="tab6_base_week_select",
+                                key="tab7_base_week_select",
                             )
                         )
                     else:
                         base_week = 1
-                        st.selectbox("기준 현재 주차 선택", [1], key="tab6_base_week_empty")
+                        st.selectbox("기준 현재 주차 선택", [1], key="tab7_base_week_empty")
+                sync_active_target(ml_zone, base_week, sync_widgets=False)
 
                 if "tab6_bias_factor" not in st.session_state:
                     st.session_state["tab6_bias_factor"] = 1.00

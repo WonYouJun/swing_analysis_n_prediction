@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
+  ArrowRight,
   BarChart3,
   CheckCircle2,
   ChevronDown,
@@ -15,6 +16,7 @@ import {
   RotateCcw,
   Search,
   ShieldAlert,
+  SlidersHorizontal,
   Sparkles,
   Sprout,
   TrendingUp,
@@ -23,6 +25,8 @@ import {
 import {
   buildInitialSeedData,
   calculateDerivedVariables,
+  computeCropSteering,
+  DEFAULT_STEERING_CALIB,
   FACTOR_LABELS,
   getBenchmarkValue,
   MlModelName,
@@ -31,20 +35,72 @@ import {
   pearsonCorrelationWithPValue,
   runMultiModelForecast,
   SmartFarmRow,
+  SteeringCalibConfig,
 } from './smartfarmEngine';
 
-type TabKey = 'tab1' | 'tab2' | 'tab3' | 'tab4' | 'tab5' | 'tab6';
+type TabKey = 'tab1' | 'tab2' | 'tab3' | 'tab4' | 'tab5' | 'tab6' | 'tab7';
+
+function buildSteeringInputsFromRow(row?: SmartFarmRow | null) {
+  if (!row) {
+    return {
+      stem_diameter: 11.0,
+      truss_dist_cm: 16.5,
+      leaf_posture_code: 0,
+      leaf_spad: 46.0,
+      transpiration_daily: 3.3,
+      night_dryback_pct: 15.8,
+      vwc: 60.0,
+      tr_index: 2.7,
+      cum_pn_daily: 12.5,
+      n_supply_daily: 12.75,
+      feed_ec: 2.6,
+      drain_ec: 3.4,
+      screen1_pct: 15,
+      screen2_pct: 10,
+    };
+  }
+  const defaultTransp = Number(
+    Math.max(1.2, Math.min(5.5, row.dli_daily * 0.11 + row.vpd_mean * 0.45)).toFixed(2)
+  );
+  const defaultDryback = Number(
+    Math.max(5.0, Math.min(18.0, 18.0 - (row.vwc - 55.0) * 0.45)).toFixed(1)
+  );
+  const defaultCumPnD = Number(Math.max(8.0, row.cum_pn_8w / 56.0).toFixed(2));
+  const defaultNSup = Number(
+    Math.max(8.0, defaultCumPnD * (row.stem_diameter > 11.4 ? 0.96 : 1.02)).toFixed(2)
+  );
+  return {
+    stem_diameter: row.stem_diameter,
+    truss_dist_cm: row.truss_dist_cm ?? 16.5,
+    leaf_posture_code: row.leaf_posture_code ?? 0,
+    leaf_spad: row.leaf_spad ?? 46.0,
+    transpiration_daily: row.transpiration_daily ?? defaultTransp,
+    night_dryback_pct: row.night_dryback_pct ?? defaultDryback,
+    vwc: row.vwc,
+    tr_index: row.tr_index,
+    cum_pn_daily: row.cum_pn_daily ?? defaultCumPnD,
+    n_supply_daily: row.n_supply_daily ?? defaultNSup,
+    feed_ec: row.feed_ec ?? 2.6,
+    drain_ec: row.drain_ec ?? 3.4,
+    screen1_pct: row.screen1_pct ?? 15,
+    screen2_pct: row.screen2_pct ?? 10,
+  };
+}
 
 export default function App() {
   const [rows, setRows] = useState<SmartFarmRow[]>(() => buildInitialSeedData());
-  const [activeTab, setActiveTab] = useState<TabKey>('tab4');
+  const [activeTab, setActiveTab] = useState<TabKey>('tab2');
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(true);
   const [showSystemDebug, setShowSystemDebug] = useState<boolean>(false);
+
+  // Global active target sync (Tab 1 -> Tab 2, Tab 6, Tab 7)
+  const [activeZoneId, setActiveZoneId] = useState<string>('Zone_A');
+  const [activeWeekNo, setActiveWeekNo] = useState<number>(23);
 
   // Tab 1 form state
   const [formState, setFormState] = useState({
     zone_id: 'Zone_A',
-    week_no: 52,
+    week_no: 23,
     dli_daily: 25.0,
     t_mean: 20.0,
     t_day: 23.0,
@@ -62,30 +118,50 @@ export default function App() {
     stem_diameter: 11.0,
     stem_shrinkage: 0.4,
   });
-  const [tab1Message, setTab1Message] = useState<string | null>(null);
+  const [tab1LastSaved, setTab1LastSaved] = useState<{
+    zone_id: string;
+    week_no: number;
+    cum_pn_8w: number;
+    tr_index: number;
+    swing_index: number;
+  } | null>(null);
 
-  // Tab 2 upload state
+  // Tab 2: 4.2 Crop Steering state
+  const [steeringCalib, setSteeringCalib] = useState<SteeringCalibConfig>(() =>
+    JSON.parse(JSON.stringify(DEFAULT_STEERING_CALIB))
+  );
+  const [showSteeringCalib, setShowSteeringCalib] = useState<boolean>(false);
+  const [steerZone, setSteerZone] = useState<string>('Zone_A');
+  const [steerWeek, setSteerWeek] = useState<number>(23);
+  const [steerInputs, setSteerInputs] = useState(() =>
+    buildSteeringInputsFromRow(
+      rows.find((r) => r.zone_id === 'Zone_A' && r.week_no === 23) ?? rows[0]
+    )
+  );
+  const [tab2Message, setTab2Message] = useState<string | null>(null);
+
+  // Tab 3 (was Tab 2) upload state
   const [uploadedPreview, setUploadedPreview] = useState<Record<string, string | number>[]>([]);
   const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
-  const [tab2Message, setTab2Message] = useState<string | null>(null);
-  const [tab2Computed, setTab2Computed] = useState<SmartFarmRow[] | null>(null);
+  const [tab3Message, setTab3Message] = useState<string | null>(null);
+  const [tab3Computed, setTab3Computed] = useState<SmartFarmRow[] | null>(null);
 
-  // Tab 3 filter state
+  // Tab 4 (was Tab 3) filter state
   const [dbSearchZone, setDbSearchZone] = useState<string>('ALL');
 
-  // Tab 4 chart state
+  // Tab 5 (was Tab 4) chart state
   const [selectedMetric, setSelectedMetric] = useState<string>('swing_index');
   const [selectedZones, setSelectedZones] = useState<string[]>(['Zone_A']);
   const [hoveredWeek, setHoveredWeek] = useState<number | null>(null);
 
-  // Tab 5 diagnostic state
+  // Tab 6 (was Tab 5) diagnostic state
   const [diagZone, setDiagZone] = useState<string>('Zone_A');
   const [diagWeek, setDiagWeek] = useState<number>(30);
   const [rThreshold, setRThreshold] = useState<number>(0.4);
   const [pThreshold, setPThreshold] = useState<number>(0.05);
   const [diagExecuted, setDiagExecuted] = useState<boolean>(true);
 
-  // Tab 6 ML prediction state
+  // Tab 7 (was Tab 6) ML prediction state
   const [mlZone, setMlZone] = useState<string>('Zone_A');
   const [mlBaseWeek, setMlBaseWeek] = useState<number>(20);
   const [mlBiasFactor, setMlBiasFactor] = useState<number>(1.0);
@@ -94,6 +170,31 @@ export default function App() {
     'HistGradientBoostingRegressor',
     'ExtraTreesRegressor',
   ]);
+
+  // Helper to populate Tab 2 steering inputs from a DB row
+  const loadSteeringInputsFromRow = (row: SmartFarmRow) => {
+    setSteerInputs(buildSteeringInputsFromRow(row));
+  };
+
+  const syncActiveTarget = (
+    zone: string,
+    week: number,
+    dataset: SmartFarmRow[] = rows,
+    syncSelectors: boolean = false
+  ) => {
+    setActiveZoneId(zone);
+    setActiveWeekNo(week);
+    if (syncSelectors) {
+      setSteerZone(zone);
+      setSteerWeek(week);
+      setDiagZone(zone);
+      setDiagWeek(week);
+      setMlZone(zone);
+      if (week >= 8) setMlBaseWeek(week);
+      const matched = dataset.find((r) => r.zone_id === zone && r.week_no === week);
+      if (matched) loadSteeringInputsFromRow(matched);
+    }
+  };
 
   // Derived global summaries
   const allZones = useMemo(() => {
@@ -110,37 +211,183 @@ export default function App() {
       .sort((a, b) => a.week_no - b.week_no);
   }, [rows]);
 
+  const steeredRows = useMemo(() => {
+    return rows
+      .filter((r) => r.steering_stage !== null)
+      .sort((a, b) => (a.zone_id !== b.zone_id ? a.zone_id.localeCompare(b.zone_id) : b.week_no - a.week_no));
+  }, [rows]);
+
   // Tab 1 submit handler
   const handleFormSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    const prevMatch = rows.find(
+      (r) => r.zone_id === formState.zone_id && r.week_no === Number(formState.week_no)
+    );
     const newRow: Partial<SmartFarmRow> = {
       ...formState,
+      dif_temp: Number((formState.t_day - formState.t_night).toFixed(2)),
       rtr: (formState.dli_daily * 10) / Math.max(formState.t_mean, 1),
       dew_point: formState.t_mean - (100 - formState.rh_mean) / 5,
+      ...(prevMatch
+        ? {
+            cum_pn_daily: prevMatch.cum_pn_daily,
+            n_supply_daily: prevMatch.n_supply_daily,
+            cn_ratio: prevMatch.cn_ratio,
+            truss_dist_cm: prevMatch.truss_dist_cm,
+            leaf_posture_code: prevMatch.leaf_posture_code,
+            leaf_spad: prevMatch.leaf_spad,
+            transpiration_daily: prevMatch.transpiration_daily,
+            night_dryback_pct: prevMatch.night_dryback_pct,
+            feed_ec: prevMatch.feed_ec,
+            drain_ec: prevMatch.drain_ec,
+            screen1_pct: prevMatch.screen1_pct,
+            screen2_pct: prevMatch.screen2_pct,
+            gbi_stem_score: prevMatch.gbi_stem_score,
+            gbi_truss_leaf_score: prevMatch.gbi_truss_leaf_score,
+            gbi_spad_score: prevMatch.gbi_spad_score,
+            gbi_transp_score: prevMatch.gbi_transp_score,
+            gbi_dryback_score: prevMatch.gbi_dryback_score,
+            gbi_score: prevMatch.gbi_score,
+            steering_stage: prevMatch.steering_stage,
+            steering_active: prevMatch.steering_active,
+            steering_gain: prevMatch.steering_gain,
+            steering_guardrail: prevMatch.steering_guardrail,
+            steering_updated_at: prevMatch.steering_updated_at,
+          }
+        : {}),
     };
     const filtered = rows.filter(
       (r) => !(r.zone_id === formState.zone_id && r.week_no === Number(formState.week_no))
     );
     const updated = calculateDerivedVariables([...filtered, newRow]);
     setRows(updated);
-    setTab1Message(
-      `[${formState.zone_id}] ${formState.week_no}주차 원천 데이터가 4.8.1절 공식으로 연산되어 DB에 저장되었습니다.`
+    const saved = updated.find(
+      (r) => r.zone_id === formState.zone_id && r.week_no === Number(formState.week_no)
+    );
+    if (saved) {
+      setTab1LastSaved({
+        zone_id: saved.zone_id,
+        week_no: saved.week_no,
+        cum_pn_8w: saved.cum_pn_8w,
+        tr_index: saved.tr_index,
+        swing_index: saved.swing_index ?? 0,
+      });
+      syncActiveTarget(saved.zone_id, saved.week_no, updated, true);
+    }
+  };
+
+  // Tab 2 (4.2 Crop Steering) computed target row & live evaluation
+  const steerAvailableWeeks = useMemo(() => {
+    return rows
+      .filter((r) => r.zone_id === steerZone)
+      .map((r) => r.week_no)
+      .sort((a, b) => a - b);
+  }, [rows, steerZone]);
+
+  const currentSteerWeek = useMemo(() => {
+    if (steerAvailableWeeks.includes(steerWeek)) return steerWeek;
+    return steerAvailableWeeks[steerAvailableWeeks.length - 1] ?? 1;
+  }, [steerAvailableWeeks, steerWeek]);
+
+  const steerBaseRow = useMemo(() => {
+    return rows.find((r) => r.zone_id === steerZone && r.week_no === currentSteerWeek) ?? rows[0] ?? null;
+  }, [rows, steerZone, currentSteerWeek]);
+
+  const steerRefStem = useMemo(() => {
+    return getBenchmarkValue(steerZone, currentSteerWeek, 'stem_diameter');
+  }, [steerZone, currentSteerWeek]);
+
+  const steerResult = useMemo(() => {
+    const dbTMean = steerBaseRow?.t_mean ?? 20.0;
+    const dbTDay = steerBaseRow?.t_day ?? dbTMean + 3.0;
+    const dbTNight = steerBaseRow?.t_night ?? dbTMean - 3.0;
+    const dbDli = steerBaseRow?.dli_daily ?? 25.0;
+    const dbCwsi = steerBaseRow?.cwsi ?? 0.2;
+    return computeCropSteering(
+      {
+        stem_diameter: steerInputs.stem_diameter,
+        ref_stem_diameter: steerRefStem,
+        truss_dist_cm: steerInputs.truss_dist_cm,
+        leaf_posture_code: steerInputs.leaf_posture_code,
+        leaf_spad: steerInputs.leaf_spad,
+        transpiration_daily: steerInputs.transpiration_daily,
+        night_dryback_pct: steerInputs.night_dryback_pct,
+        cum_pn_daily: steerInputs.cum_pn_daily,
+        n_supply_daily: steerInputs.n_supply_daily,
+        tr_index: steerInputs.tr_index,
+        cwsi: dbCwsi,
+        vwc: steerInputs.vwc,
+        t_mean: dbTMean,
+        t_day: dbTDay,
+        t_night: dbTNight,
+        dli_daily: dbDli,
+        feed_ec: steerInputs.feed_ec,
+        drain_ec: steerInputs.drain_ec,
+        screen1_pct: steerInputs.screen1_pct,
+        screen2_pct: steerInputs.screen2_pct,
+      },
+      steeringCalib
+    );
+  }, [steerBaseRow, steerInputs, steerRefStem, steeringCalib]);
+
+  const handleSaveSteeringToDb = () => {
+    if (!steerBaseRow) return;
+    const nowIso = new Date().toISOString().slice(0, 19);
+    const updated = rows.map((r) => {
+      if (r.zone_id === steerZone && r.week_no === currentSteerWeek) {
+        return {
+          ...r,
+          stem_diameter: steerInputs.stem_diameter,
+          vwc: steerInputs.vwc,
+          tr_index: steerInputs.tr_index,
+          dif_temp: steerResult.target_dif_temp,
+          rtr: steerResult.target_rtr,
+          cum_pn_daily: steerInputs.cum_pn_daily,
+          n_supply_daily: steerInputs.n_supply_daily,
+          cn_ratio: steerResult.cn_ratio,
+          truss_dist_cm: steerInputs.truss_dist_cm,
+          leaf_posture_code: steerInputs.leaf_posture_code,
+          leaf_spad: steerInputs.leaf_spad,
+          transpiration_daily: steerInputs.transpiration_daily,
+          night_dryback_pct: steerInputs.night_dryback_pct,
+          feed_ec: steerInputs.feed_ec,
+          drain_ec: steerInputs.drain_ec,
+          screen1_pct: steerInputs.screen1_pct,
+          screen2_pct: steerInputs.screen2_pct,
+          gbi_stem_score: steerResult.gbi_stem_score,
+          gbi_truss_leaf_score: steerResult.gbi_truss_leaf_score,
+          gbi_spad_score: steerResult.gbi_spad_score,
+          gbi_transp_score: steerResult.gbi_transp_score,
+          gbi_dryback_score: steerResult.gbi_dryback_score,
+          gbi_score: steerResult.gbi_score,
+          steering_stage: steerResult.steering_stage,
+          steering_active: steerResult.steering_active,
+          steering_gain: steerResult.steering_gain,
+          steering_guardrail: steerResult.steering_guardrail,
+          steering_updated_at: nowIso,
+        };
+      }
+      return r;
+    });
+    setRows(updated);
+    setTab2Message(
+      `[${steerZone}] ${currentSteerWeek}주차 4.2 생육 조향 결과(${steerResult.steering_stage}, GBI ${steerResult.gbi_score >= 0 ? '+' : ''}${steerResult.gbi_score.toFixed(3)})가 통합 DB에 저장되었습니다.`
     );
   };
 
-  // Tab 2 CSV file upload handler
+  // Tab 3 CSV file upload handler
   const handleCsvUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     setUploadedFileName(file.name);
-    setTab2Message(null);
-    setTab2Computed(null);
+    setTab3Message(null);
+    setTab3Computed(null);
     const reader = new FileReader();
     reader.onload = (ev) => {
       const text = String(ev.target?.result ?? '');
       const parsed = parseCsvText(text);
       if (parsed.length === 0) {
-        setTab2Message('CSV 파일에서 유효한 데이터 행을 찾지 못했습니다.');
+        setTab3Message('CSV 파일에서 유효한 데이터 행을 찾지 못했습니다.');
         setUploadedPreview([]);
       } else {
         setUploadedPreview(parsed);
@@ -173,23 +420,25 @@ export default function App() {
     }));
     setUploadedFileName('smartfarm_zoneA_sample_24w.csv');
     setUploadedPreview(rawSample);
-    setTab2Message(null);
-    setTab2Computed(null);
+    setTab3Message(null);
+    setTab3Computed(null);
   };
 
   const handleExecuteBatchCalc = () => {
     if (uploadedPreview.length === 0) return;
     const processed = calculateDerivedVariables(uploadedPreview);
     setRows(processed);
-    setTab2Computed(processed);
-    setTab2Message(`총 ${processed.length}주차 데이터 자동 연산 및 통합 DB 반영이 완료되었습니다.`);
-    if (!selectedZones.includes(processed[0]?.zone_id)) {
-      setSelectedZones([processed[0]?.zone_id ?? 'Zone_A']);
+    setTab3Computed(processed);
+    setTab3Message(`총 ${processed.length}주차 데이터 자동 연산 및 통합 DB 반영이 완료되었습니다.`);
+    if (processed[0]) {
+      const firstZ = processed[0].zone_id;
+      const maxW = Math.max(...processed.map((r) => r.week_no));
+      if (!selectedZones.includes(firstZ)) setSelectedZones([firstZ]);
+      syncActiveTarget(firstZ, maxW, processed, true);
     }
-    setDiagZone(processed[0]?.zone_id ?? 'Zone_A');
   };
 
-  // Tab 3 CSV Download
+  // Tab 4 CSV Download
   const handleDownloadDbCsv = () => {
     if (rows.length === 0) return;
     const headers = Object.keys(rows[0]);
@@ -211,13 +460,13 @@ export default function App() {
     URL.revokeObjectURL(url);
   };
 
-  // Tab 4 chart calculations
-  const activeZonesTab4 = useMemo(() => {
+  // Tab 5 chart calculations
+  const activeZonesTab5 = useMemo(() => {
     const valid = selectedZones.filter((z) => allZones.includes(z));
     return valid.length > 0 ? valid : allZones.slice(0, 1);
   }, [selectedZones, allZones]);
 
-  const toggleZoneTab4 = (zone: string) => {
+  const toggleZoneTab5 = (zone: string) => {
     setSelectedZones((prev) => {
       if (prev.includes(zone)) {
         return prev.length > 1 ? prev.filter((z) => z !== zone) : prev;
@@ -231,13 +480,13 @@ export default function App() {
     const actualByZoneWeek: Record<string, Record<number, number | null>> = {};
     const benchByZoneWeek: Record<string, Record<number, number | null>> = {};
 
-    for (const z of activeZonesTab4) {
+    for (const z of activeZonesTab5) {
       actualByZoneWeek[z] = {};
       benchByZoneWeek[z] = {};
     }
 
     for (const r of rows) {
-      if (!activeZonesTab4.includes(r.zone_id)) continue;
+      if (!activeZonesTab5.includes(r.zone_id)) continue;
       weekSet.add(r.week_no);
       const rawVal = r[selectedMetric as keyof SmartFarmRow];
       actualByZoneWeek[r.zone_id][r.week_no] =
@@ -248,7 +497,7 @@ export default function App() {
     const weeks = Array.from(weekSet).sort((a, b) => a - b);
     const allNums: number[] = [];
 
-    for (const z of activeZonesTab4) {
+    for (const z of activeZonesTab5) {
       for (const w of weeks) {
         const a = actualByZoneWeek[z][w];
         const b = benchByZoneWeek[z][w];
@@ -272,12 +521,12 @@ export default function App() {
       maxVal += pad;
     }
 
-    const hasAnyBenchmark = activeZonesTab4.some((z) =>
+    const hasAnyBenchmark = activeZonesTab5.some((z) =>
       weeks.some((w) => benchByZoneWeek[z][w] !== null)
     );
 
     return { weeks, actualByZoneWeek, benchByZoneWeek, minVal, maxVal, hasAnyBenchmark };
-  }, [rows, activeZonesTab4, selectedMetric]);
+  }, [rows, activeZonesTab5, selectedMetric]);
 
   // Tab 5 diagnostics calculations
   const diagAvailableWeeks = useMemo(() => {
@@ -370,6 +619,40 @@ export default function App() {
     const lagWeek = Math.max(1, currentDiagWeek - 7);
     const lagRow = zoneRows.find((r) => r.week_no === lagWeek) ?? null;
 
+    const traceWeeks = Array.from(
+      new Set(
+        [
+          currentDiagWeek,
+          currentDiagWeek - 8,
+          currentDiagWeek - 7,
+          currentDiagWeek - 6,
+        ].filter((w) => w >= 1)
+      )
+    ).sort((a, b) => a - b);
+
+    const avgDli = zoneRows.reduce((s, r) => s + r.dli_daily, 0) / zoneRows.length;
+    const avgTemp = zoneRows.reduce((s, r) => s + r.t_mean, 0) / zoneRows.length;
+
+    const steeringTraceRows = traceWeeks
+      .map((tw) => {
+        const row = zoneRows.find((r) => r.week_no === tw);
+        if (!row) return null;
+        const dliRef = getBenchmarkValue(diagZone, tw, 'dli_daily') ?? avgDli;
+        const tRef = getBenchmarkValue(diagZone, tw, 't_mean') ?? avgTemp;
+        return {
+          relTag: tw === currentDiagWeek ? '당해주차 (t)' : `${currentDiagWeek - tw}주 전 (t-${currentDiagWeek - tw})`,
+          weekNo: tw,
+          steeringStage: row.steering_stage,
+          gbiScore: row.gbi_score,
+          cnRatio: row.cn_ratio,
+          trIndex: row.tr_index,
+          dliDelta: row.dli_daily - dliRef,
+          tempDelta: row.t_mean - tRef,
+          vwc: row.vwc,
+        };
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null);
+
     return {
       macroCorr,
       hasSignificantFactor,
@@ -378,6 +661,7 @@ export default function App() {
       microCorr,
       lagWeek,
       lagRow,
+      steeringTraceRows,
     };
   }, [rows, diagZone, currentDiagWeek, rThreshold, pThreshold]);
 
@@ -464,7 +748,7 @@ export default function App() {
             스윙 원인 분석 및 ML기반 예측 분석
           </h1>
           <span className="hidden xl:inline text-xs text-[#64748b] pl-3 border-l border-[#cbd5e1] whitespace-nowrap">
-            4.8.1절 생리 지표 연산 · 9S-9P 기준선 비교 · 2단계 상관진단 및 ML 예측
+            4.2 생육 조향 자율 제어 · 9S-9P 기준선 비교 · 4.8.1 스윙 진단 및 4.8.2 ML 예측
           </span>
         </div>
 
@@ -472,12 +756,15 @@ export default function App() {
           <button
             type="button"
             onClick={() => {
-              setRows(buildInitialSeedData());
+              const seeded = buildInitialSeedData();
+              setRows(seeded);
               setUploadedPreview([]);
               setUploadedFileName(null);
-              setTab1Message(null);
+              setTab1LastSaved(null);
               setTab2Message(null);
-              setTab2Computed(null);
+              setTab3Message(null);
+              setTab3Computed(null);
+              syncActiveTarget('Zone_A', 23, seeded, true);
             }}
             className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-[#1d4ed8] bg-[#eff6ff] hover:bg-[#dbeafe] border border-[#bfdbfe] transition-colors whitespace-nowrap shrink-0"
           >
@@ -507,40 +794,49 @@ export default function App() {
                   <span>FAS-D Control Hub</span>
                 </div>
                 <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-[#eff6ff] text-[#1d4ed8] border border-[#bfdbfe]">
-                  v3.0
+                  v4.2+4.8
                 </span>
               </div>
               <p className="text-xs text-[#475569] mt-1.5 leading-relaxed">
-                스윙 원인 분석 · ML 예측 엔진
+                4.2 생육 조향 · 스윙 진단 · ML 예측
                 <br />
-                5ha 온실 구역 단위 생육 조향 대시보드
+                5ha 온실 구역 단위 통합 자율 조향 플랫폼
               </p>
             </div>
 
             <div className="bg-white border border-[#e2e8f0] rounded-xl p-3.5 space-y-2.5">
               <div className="text-xs font-bold text-[#1d4ed8] flex items-center gap-1.5">
                 <Leaf className="w-3.5 h-3.5 text-[#2563eb]" />
-                <span>핵심 분석 가이드</span>
+                <span>통합 분석 워크플로우</span>
               </div>
               <div className="space-y-2">
                 <div className="bg-[#f8fafc] border border-[#e2e8f0] rounded-lg p-2.5">
-                  <div className="text-[11px] font-bold text-[#0f172a]">1. 원천 데이터 &amp; 4.8.1절 연산</div>
+                  <div className="text-[11px] font-bold text-[#0f172a]">1. 원천 입력 → 4.2 조향 (Tab 1·2)</div>
                   <p className="text-[11px] text-[#475569] mt-0.5 leading-snug">
-                    Tab 1·2에서 주간 센서·수확량 입력 시 8주 광합성·7주 시차·스윙 지수 자동 산출
+                    센서·수확 입력 후 GBI 5대 지표, 5대 레버 처방, C/N율·T/R 안전 인터락 즉시 진단
                   </p>
                 </div>
                 <div className="bg-[#f8fafc] border border-[#e2e8f0] rounded-lg p-2.5">
-                  <div className="text-[11px] font-bold text-[#0f172a]">2. 스윙 경보 임계 기준</div>
+                  <div className="text-[11px] font-bold text-[#0f172a]">2. 통합 DB &amp; 9S-9P 비교 (Tab 3~5)</div>
                   <p className="text-[11px] text-[#475569] mt-0.5 leading-snug">
-                    안정 ±10% 이내 · 주의 ±10~20% · 위험 ±20% 이상 및 9S-9P 기준선 비교
+                    마스터 코드 정규화 적재, 조향 이력 조회 및 ±10%·±20% 스윙 경계 시각화
                   </p>
                 </div>
                 <div className="bg-[#f8fafc] border border-[#e2e8f0] rounded-lg p-2.5">
-                  <div className="text-[11px] font-bold text-[#0f172a]">3. 원인 진단 &amp; ML 52주 예측</div>
+                  <div className="text-[11px] font-bold text-[#0f172a]">3. 4.8.1 추적 &amp; 4.8.2 예측 (Tab 6·7)</div>
                   <p className="text-[11px] text-[#475569] mt-0.5 leading-snug">
-                    2단계 Pearson 상관분석(7주 리드타임)과 9피처 ML 모델별 수확량 전망
+                    2단계 Pearson 상관분석 + 6~8주 전 조향 이력 대조 및 52주 ML 수확량 예측
                   </p>
                 </div>
+              </div>
+            </div>
+
+            <div className="bg-[#eff6ff] border border-[#bfdbfe] rounded-xl p-3">
+              <div className="text-[11px] font-bold text-[#1d4ed8]">
+                활성 연계 타겟 (전역 세션 동기화)
+              </div>
+              <div className="text-sm font-extrabold text-[#0f172a] mt-0.5 tabular-nums">
+                {activeZoneId} · {activeWeekNo}주차
               </div>
             </div>
 
@@ -567,14 +863,14 @@ export default function App() {
                   </div>
                   <div className="bg-[#eff6ff] border border-[#bfdbfe] rounded-lg px-2.5 py-2 text-[11px] font-semibold text-[#1e3a8a] flex items-center gap-1.5">
                     <Database className="w-3.5 h-3.5 shrink-0 text-[#2563eb]" />
-                    <span>DB 연결 정상 ({rows.length.toLocaleString()}행)</span>
+                    <span>DB 연결 정상 ({rows.length.toLocaleString()}행 · 조향 {steeredRows.length}건)</span>
                   </div>
                 </div>
               )}
             </div>
 
             <div className="mt-auto pt-2 text-[11px] text-[#64748b] leading-relaxed">
-              이 화면은 Streamlit 코드(<code className="font-mono-num">input_app.py</code>)의 레이아웃과 4.8.1절 연산을 그대로 재현한 인터랙티브 미리보기입니다.
+              이 화면은 Streamlit 코드(<code className="font-mono-num">input_app.py</code>)의 7탭 통합 아키텍처와 4.2·4.8.1·4.8.2 연산을 그대로 재현한 인터랙티브 미리보기입니다.
             </div>
           </aside>
         )}
@@ -589,7 +885,9 @@ export default function App() {
                 <div className="text-2xl font-extrabold text-[#0f172a] mt-1 tabular-nums">
                   {rows.length.toLocaleString()} <span className="text-sm font-semibold">행</span>
                 </div>
-                <div className="text-xs font-semibold text-[#2563eb] mt-1">SQLite 실시간 동기화</div>
+                <div className="text-xs font-semibold text-[#2563eb] mt-1">
+                  SQLite 실시간 동기화 · 조향 {steeredRows.length}건
+                </div>
               </div>
 
               <div className="bg-[#f8fafc] border border-[#e2e8f0] rounded-2xl p-4 shadow-xs">
@@ -636,11 +934,12 @@ export default function App() {
                 {(
                   [
                     { id: 'tab1', label: '원천 데이터 직접 입력', icon: PenLine },
-                    { id: 'tab2', label: '일괄 파일 업로드 및 연산', icon: FolderUp },
-                    { id: 'tab3', label: 'DB 데이터 조회', icon: Database },
-                    { id: 'tab4', label: '구역별 시계열 및 9S-9P 비교', icon: BarChart3 },
-                    { id: 'tab5', label: '2단계 계층적 스윙 진단', icon: Activity },
-                    { id: 'tab6', label: 'ML 수확량 & 단기 스윙 예측', icon: Sparkles },
+                    { id: 'tab2', label: '4.2 생육 조향 자율 판단 및 제어', icon: Sprout },
+                    { id: 'tab3', label: '일괄 파일 업로드 및 연산', icon: FolderUp },
+                    { id: 'tab4', label: '통합 DB 조회', icon: Database },
+                    { id: 'tab5', label: '구역별 시계열 및 9S-9P 비교', icon: BarChart3 },
+                    { id: 'tab6', label: '4.8.1 2단계 계층적 스윙 진단', icon: Activity },
+                    { id: 'tab7', label: '4.8.2 ML 수확량 & 단기 스윙 예측', icon: Sparkles },
                   ] as const
                 ).map(({ id, label, icon: Icon }) => {
                   const active = activeTab === id;
@@ -649,13 +948,13 @@ export default function App() {
                       key={id}
                       type="button"
                       onClick={() => setActiveTab(id)}
-                      className={`flex items-center gap-2 px-4 rounded-t-xl text-xs sm:text-sm transition-all whitespace-nowrap shrink-0 border ${
+                      className={`flex items-center gap-1.5 px-3.5 rounded-t-xl text-xs transition-all whitespace-nowrap shrink-0 border ${
                         active
-                          ? 'bg-white text-[#1d4ed8] font-extrabold border-[#bfdbfe] border-t-[4px] border-t-[#2563eb] border-b-white pt-3 pb-2.5 -mb-[1.5px] relative z-20 shadow-[0_-3px_10px_rgba(37,99,235,0.08)]'
-                          : 'bg-[#f1f5f9] hover:bg-[#eff6ff] text-[#334155] hover:text-[#1d4ed8] font-semibold border-[#cbd5e1] border-t-[3px] border-t-transparent py-2.5'
+                          ? 'bg-white text-[#1d4ed8] font-extrabold border-[#bfdbfe] border-t-[4px] border-t-[#2563eb] border-b-white pt-2.5 pb-2 -mb-[1.5px] relative z-20 shadow-[0_-3px_10px_rgba(37,99,235,0.08)]'
+                          : 'bg-[#f1f5f9] hover:bg-[#eff6ff] text-[#334155] hover:text-[#1d4ed8] font-semibold border-[#cbd5e1] border-t-[3px] border-t-transparent py-2'
                       }`}
                     >
-                      <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-[#2563eb]' : 'text-[#64748b]'}`} />
+                      <Icon className={`w-3.5 h-3.5 shrink-0 ${active ? 'text-[#2563eb]' : 'text-[#64748b]'}`} />
                       <span>{label}</span>
                     </button>
                   );
@@ -669,13 +968,34 @@ export default function App() {
                   <h2 className="text-lg font-bold text-[#0f172a]">
                     주간 센서 및 생육 측정 원천 데이터 입력
                   </h2>
-                  <span className="text-xs font-semibold text-[#2563eb]">4.8.1절 공식 실시간 반영</span>
+                  <span className="text-xs font-semibold text-[#2563eb]">
+                    4.8.1절 공식 실시간 반영 · Tab 2 조향 자동 연계
+                  </span>
                 </div>
 
-                {tab1Message && (
-                  <div className="bg-[#eff6ff] border border-[#bfdbfe] rounded-xl px-4 py-3 text-sm font-semibold text-[#1e3a8a] flex items-center gap-2">
-                    <CheckCircle2 className="w-4 h-4 shrink-0" />
-                    <span>{tab1Message}</span>
+                {tab1LastSaved && (
+                  <div className="bg-[#eff6ff] border border-[#bfdbfe] border-l-[5px] border-l-[#2563eb] rounded-xl px-4 py-3 text-xs sm:text-sm text-[#0f172a] flex flex-wrap items-center justify-between gap-3">
+                    <div className="space-y-0.5">
+                      <div className="font-bold text-[#1e3a8a] flex items-center gap-1.5">
+                        <CheckCircle2 className="w-4 h-4 text-[#2563eb] shrink-0" />
+                        <span>
+                          방금 저장한 [{tab1LastSaved.zone_id}] {tab1LastSaved.week_no}주차 데이터로 Tab 2에서 4.2 생육 조향 진단을 진행하세요.
+                        </span>
+                      </div>
+                      <div className="text-xs text-[#475569] tabular-nums">
+                        자동 연계 완료: <code className="font-mono-num">cum_pn_8w={tab1LastSaved.cum_pn_8w.toFixed(1)}</code> ·{' '}
+                        <code className="font-mono-num">tr_index={tab1LastSaved.tr_index.toFixed(3)}</code> ·{' '}
+                        <code className="font-mono-num">swing_index={tab1LastSaved.swing_index.toFixed(2)}%</code> (Tab 2·6·7 기본값 반영)
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('tab2')}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold bg-[#2563eb] hover:bg-[#1d4ed8] text-white transition-colors whitespace-nowrap shrink-0"
+                    >
+                      <span>Tab 2 생육 조향으로 이동</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
                   </div>
                 )}
 
@@ -797,8 +1117,628 @@ export default function App() {
               </section>
             )}
 
-            {/* TAB 2: 일괄 파일 업로드 및 연산 */}
+            {/* TAB 2: 4.2 생육 조향 자율 판단 및 제어 */}
             {activeTab === 'tab2' && (
+              <section className="bg-white border-[1.5px] border-[#bfdbfe] rounded-b-2xl rounded-tr-2xl p-6 shadow-xs space-y-5 relative z-10">
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b-2 border-[#eff6ff]">
+                  <h2 className="text-lg font-bold text-[#0f172a]">
+                    4.2 생육 조향(Crop Steering) 자율 판단 및 제어
+                  </h2>
+                  <span className="text-xs font-semibold text-[#2563eb]">
+                    GBI 5대 지표 · 5대 레버 처방 · C/N율 강도·종료 · T/R 안전 인터락
+                  </span>
+                </div>
+
+                <p className="text-xs sm:text-sm text-[#475569] leading-relaxed">
+                  Tab 1 또는 통합 DB의 공통 생육·환경 변수(<code className="font-mono-num">zone_id, week_no, dli_daily, t_mean, t_day, t_night, vpd_mean, vwc, stem_diameter, fruit_load, tr_index, cum_pn_8w</code>)를
+                  자동 연계해 <strong>GBI 생육 밸런스</strong>, <strong>5대 조향 레버 목표</strong>, <strong>C/N율 기반 강도/종료 판정</strong> 및{' '}
+                  <code className="font-mono-num">steering_plan.json</code>을 생성합니다.
+                </p>
+
+                {/* Zone & Week Selectors with Global Session Sync */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <label className="block space-y-1.5">
+                    <span className="text-xs font-bold text-[#475569]">조향 대상 구역 선택 (전역 세션 연동)</span>
+                    <select
+                      value={steerZone}
+                      onChange={(e) => {
+                        const z = e.target.value;
+                        const zWeeks = rows.filter((r) => r.zone_id === z).map((r) => r.week_no).sort((a, b) => a - b);
+                        const nextW = zWeeks.includes(currentSteerWeek) ? currentSteerWeek : (zWeeks[zWeeks.length - 1] ?? 1);
+                        setSteerZone(z);
+                        setSteerWeek(nextW);
+                        syncActiveTarget(z, nextW, rows, true);
+                        setTab2Message(null);
+                      }}
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#cbd5e1] bg-[#f8fafc] text-sm font-semibold text-[#0f172a]"
+                    >
+                      {allZones.map((z) => (
+                        <option key={z} value={z}>
+                          {z}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="block space-y-1.5">
+                    <span className="text-xs font-bold text-[#475569]">조향 진단 주차 선택 (전역 세션 연동)</span>
+                    <select
+                      value={currentSteerWeek}
+                      onChange={(e) => {
+                        const w = Number(e.target.value);
+                        setSteerWeek(w);
+                        syncActiveTarget(steerZone, w, rows, true);
+                        setTab2Message(null);
+                      }}
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#cbd5e1] bg-[#f8fafc] text-sm font-semibold text-[#0f172a] tabular-nums"
+                    >
+                      {steerAvailableWeeks.map((w) => (
+                        <option key={w} value={w}>
+                          {w}주차
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+
+                {/* Collapsible Calibration Panel */}
+                <div className="border border-[#e2e8f0] rounded-xl overflow-hidden bg-[#f8fafc]">
+                  <button
+                    type="button"
+                    onClick={() => setShowSteeringCalib((prev) => !prev)}
+                    className="w-full px-4 py-2.5 flex items-center justify-between text-xs font-bold text-[#1e3a8a] hover:bg-[#eff6ff] transition-colors cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-1.5">
+                      <SlidersHorizontal className="w-3.5 h-3.5 text-[#2563eb]" />
+                      4.2 조향 캘리브레이션 설정 (crop_steering_calib.json)
+                    </span>
+                    <ChevronDown className={`w-4 h-4 transition-transform ${showSteeringCalib ? 'rotate-180' : ''}`} />
+                  </button>
+                  {showSteeringCalib && (
+                    <div className="p-4 border-t border-[#e2e8f0] bg-white space-y-3">
+                      <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                        {(
+                          [
+                            { key: 'stem', label: '줄기직경 가중치' },
+                            { key: 'transpiration', label: '증산량 가중치' },
+                            { key: 'dryback', label: '드라이백 가중치' },
+                            { key: 'truss_leaf', label: '화방·엽자세 가중치' },
+                            { key: 'spad', label: '엽색 SPAD 가중치' },
+                          ] as const
+                        ).map((w) => (
+                          <label key={w.key} className="block space-y-1">
+                            <span className="text-[11px] font-semibold text-[#475569]">{w.label}</span>
+                            <input
+                              type="number"
+                              step={0.05}
+                              min={0}
+                              max={1}
+                              value={steeringCalib.weights[w.key]}
+                              onChange={(e) =>
+                                setSteeringCalib((prev) => ({
+                                  ...prev,
+                                  weights: { ...prev.weights, [w.key]: Number(e.target.value) },
+                                }))
+                              }
+                              className="w-full px-2.5 py-1.5 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-xs font-mono-num"
+                            />
+                          </label>
+                        ))}
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
+                        <label className="block space-y-1">
+                          <span className="text-[11px] font-semibold text-[#475569]">C/N 정상 하한</span>
+                          <input
+                            type="number"
+                            step={0.05}
+                            value={steeringCalib.cn_band.min}
+                            onChange={(e) =>
+                              setSteeringCalib((prev) => ({
+                                ...prev,
+                                cn_band: { ...prev.cn_band, min: Number(e.target.value) },
+                              }))
+                            }
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-xs font-mono-num"
+                          />
+                        </label>
+                        <label className="block space-y-1">
+                          <span className="text-[11px] font-semibold text-[#475569]">C/N 정상 상한</span>
+                          <input
+                            type="number"
+                            step={0.05}
+                            value={steeringCalib.cn_band.max}
+                            onChange={(e) =>
+                              setSteeringCalib((prev) => ({
+                                ...prev,
+                                cn_band: { ...prev.cn_band, max: Number(e.target.value) },
+                              }))
+                            }
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-xs font-mono-num"
+                          />
+                        </label>
+                        <label className="block space-y-1">
+                          <span className="text-[11px] font-semibold text-[#475569]">T/R 안전 인터락 하한</span>
+                          <input
+                            type="number"
+                            step={0.1}
+                            value={steeringCalib.guardrails.tr_index_min}
+                            onChange={(e) =>
+                              setSteeringCalib((prev) => ({
+                                ...prev,
+                                guardrails: { ...prev.guardrails, tr_index_min: Number(e.target.value) },
+                              }))
+                            }
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-xs font-mono-num"
+                          />
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const blob = new Blob([JSON.stringify(steeringCalib, null, 2)], {
+                              type: 'application/json;charset=utf-8;',
+                            });
+                            const url = URL.createObjectURL(blob);
+                            const a = document.createElement('a');
+                            a.href = url;
+                            a.download = 'crop_steering_calib.json';
+                            a.click();
+                            URL.revokeObjectURL(url);
+                          }}
+                          className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-bold bg-[#eff6ff] hover:bg-[#dbeafe] text-[#1d4ed8] border border-[#bfdbfe] transition-colors"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          crop_steering_calib.json
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Linked Common DB Variables Bar */}
+                {steerBaseRow && (
+                  <div className="bg-[#f8fafc] border border-[#e2e8f0] rounded-xl px-3.5 py-2.5 text-xs text-[#334155] flex flex-wrap items-center gap-x-3 gap-y-1 tabular-nums">
+                    <strong className="text-[#0f172a]">
+                      DB 공통 변수 자동 연계 ([{steerZone}] {currentSteerWeek}주차):
+                    </strong>
+                    <code className="font-mono-num">dli_daily={steerBaseRow.dli_daily.toFixed(1)}</code>
+                    <code className="font-mono-num">
+                      t_mean={steerBaseRow.t_mean.toFixed(1)}°C (주 {steerBaseRow.t_day.toFixed(1)} / 야 {steerBaseRow.t_night.toFixed(1)})
+                    </code>
+                    <code className="font-mono-num">vpd_mean={steerBaseRow.vpd_mean.toFixed(2)} kPa</code>
+                    <code className="font-mono-num">vwc={steerBaseRow.vwc.toFixed(1)}%</code>
+                    <code className="font-mono-num">stem_diameter={steerBaseRow.stem_diameter.toFixed(2)} mm</code>
+                    <code className="font-mono-num">fruit_load={steerBaseRow.fruit_load.toFixed(1)}</code>
+                    <code className="font-mono-num">cum_pn_8w={steerBaseRow.cum_pn_8w.toFixed(1)}</code>
+                    <code className="font-mono-num">tr_index={steerBaseRow.tr_index.toFixed(3)}</code>
+                  </div>
+                )}
+
+                {/* 3-Column Inputs for GBI & C/N & EC/Screen */}
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+                  <div className="space-y-2.5">
+                    <div className="bg-[#eff6ff] text-[#0f172a] px-3 py-2 rounded-lg text-xs font-bold">
+                      GBI 형태 지표 (가중치 0.50)
+                    </div>
+                    <label className="block space-y-1">
+                      <span className="text-xs font-semibold text-[#475569]">줄기 직경 stem_diameter (mm · 30%)</span>
+                      <input
+                        type="number"
+                        step={0.1}
+                        value={steerInputs.stem_diameter}
+                        onChange={(e) => setSteerInputs({ ...steerInputs, stem_diameter: Number(e.target.value) })}
+                        className="w-full px-3 py-1.5 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-sm font-mono-num"
+                      />
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="text-xs font-semibold text-[#475569]">개화화방 거리 truss_dist_cm (cm · 10%)</span>
+                      <input
+                        type="number"
+                        step={0.5}
+                        value={steerInputs.truss_dist_cm}
+                        onChange={(e) => setSteerInputs({ ...steerInputs, truss_dist_cm: Number(e.target.value) })}
+                        className="w-full px-3 py-1.5 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-sm font-mono-num"
+                      />
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="text-xs font-semibold text-[#475569]">상부 엽자세 leaf_posture_code</span>
+                      <select
+                        value={steerInputs.leaf_posture_code}
+                        onChange={(e) => setSteerInputs({ ...steerInputs, leaf_posture_code: Number(e.target.value) })}
+                        className="w-full px-3 py-1.5 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-sm font-semibold"
+                      >
+                        <option value={-1}>-1 (직립/생식)</option>
+                        <option value={0}>0 (수평/균형)</option>
+                        <option value={1}>+1 (처짐/영양과다)</option>
+                      </select>
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="text-xs font-semibold text-[#475569]">엽색 지수 leaf_spad (SPAD · 10%)</span>
+                      <input
+                        type="number"
+                        step={0.5}
+                        value={steerInputs.leaf_spad}
+                        onChange={(e) => setSteerInputs({ ...steerInputs, leaf_spad: Number(e.target.value) })}
+                        className="w-full px-3 py-1.5 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-sm font-mono-num"
+                      />
+                    </label>
+                  </div>
+
+                  <div className="space-y-2.5">
+                    <div className="bg-[#eff6ff] text-[#0f172a] px-3 py-2 rounded-lg text-xs font-bold">
+                      GBI 대사 지표 (가중치 0.50)
+                    </div>
+                    <label className="block space-y-1">
+                      <span className="text-xs font-semibold text-[#475569]">일일 증산량 transpiration_daily (L/m²/d · 25%)</span>
+                      <input
+                        type="number"
+                        step={0.1}
+                        value={steerInputs.transpiration_daily}
+                        onChange={(e) => setSteerInputs({ ...steerInputs, transpiration_daily: Number(e.target.value) })}
+                        className="w-full px-3 py-1.5 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-sm font-mono-num"
+                      />
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="text-xs font-semibold text-[#475569]">야간 드라이백 night_dryback_pct (% · 25%)</span>
+                      <input
+                        type="number"
+                        step={0.5}
+                        value={steerInputs.night_dryback_pct}
+                        onChange={(e) => setSteerInputs({ ...steerInputs, night_dryback_pct: Number(e.target.value) })}
+                        className="w-full px-3 py-1.5 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-sm font-mono-num"
+                      />
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="text-xs font-semibold text-[#475569]">현재 슬래브 VWC (%)</span>
+                      <input
+                        type="number"
+                        step={0.5}
+                        value={steerInputs.vwc}
+                        onChange={(e) => setSteerInputs({ ...steerInputs, vwc: Number(e.target.value) })}
+                        className="w-full px-3 py-1.5 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-sm font-mono-num"
+                      />
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="text-xs font-semibold text-[#475569]">T/R 균형 지수 tr_index (안전 인터락)</span>
+                      <input
+                        type="number"
+                        step={0.05}
+                        value={steerInputs.tr_index}
+                        onChange={(e) => setSteerInputs({ ...steerInputs, tr_index: Number(e.target.value) })}
+                        className="w-full px-3 py-1.5 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-sm font-mono-num"
+                      />
+                    </label>
+                  </div>
+
+                  <div className="space-y-2.5">
+                    <div className="bg-[#eff6ff] text-[#0f172a] px-3 py-2 rounded-lg text-xs font-bold">
+                      C/N율 · EC · 스크린 현재값
+                    </div>
+                    <label className="block space-y-1">
+                      <span className="text-xs font-semibold text-[#475569]">일일 순광합성 적산 cum_pn_daily</span>
+                      <input
+                        type="number"
+                        step={0.5}
+                        value={steerInputs.cum_pn_daily}
+                        onChange={(e) => setSteerInputs({ ...steerInputs, cum_pn_daily: Number(e.target.value) })}
+                        className="w-full px-3 py-1.5 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-sm font-mono-num"
+                      />
+                    </label>
+                    <label className="block space-y-1">
+                      <span className="text-xs font-semibold text-[#475569]">일일 질소 공급량 n_supply_daily</span>
+                      <input
+                        type="number"
+                        step={0.5}
+                        value={steerInputs.n_supply_daily}
+                        onChange={(e) => setSteerInputs({ ...steerInputs, n_supply_daily: Number(e.target.value) })}
+                        className="w-full px-3 py-1.5 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-sm font-mono-num"
+                      />
+                    </label>
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <label className="block space-y-1">
+                        <span className="text-xs font-semibold text-[#475569]">공급 EC</span>
+                        <input
+                          type="number"
+                          step={0.1}
+                          value={steerInputs.feed_ec}
+                          onChange={(e) => setSteerInputs({ ...steerInputs, feed_ec: Number(e.target.value) })}
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-sm font-mono-num"
+                        />
+                      </label>
+                      <label className="block space-y-1">
+                        <span className="text-xs font-semibold text-[#475569]">배액 EC</span>
+                        <input
+                          type="number"
+                          step={0.1}
+                          value={steerInputs.drain_ec}
+                          onChange={(e) => setSteerInputs({ ...steerInputs, drain_ec: Number(e.target.value) })}
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-sm font-mono-num"
+                        />
+                      </label>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <label className="block space-y-1">
+                        <span className="text-xs font-semibold text-[#475569]">1차 스크린 (%)</span>
+                        <input
+                          type="number"
+                          step={5}
+                          value={steerInputs.screen1_pct}
+                          onChange={(e) => setSteerInputs({ ...steerInputs, screen1_pct: Number(e.target.value) })}
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-sm font-mono-num"
+                        />
+                      </label>
+                      <label className="block space-y-1">
+                        <span className="text-xs font-semibold text-[#475569]">2차 스크린 (%)</span>
+                        <input
+                          type="number"
+                          step={5}
+                          value={steerInputs.screen2_pct}
+                          onChange={(e) => setSteerInputs({ ...steerInputs, screen2_pct: Number(e.target.value) })}
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-[#cbd5e1] bg-[#f8fafc] text-sm font-mono-num"
+                        />
+                      </label>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Step 1: GBI 5-Indicator Diagnosis */}
+                <div className="space-y-3 pt-2 border-t border-[#eff6ff]">
+                  <div className="bg-[#eff6ff] text-[#0f172a] px-3 py-2 rounded-lg text-xs font-bold">
+                    [1단계] GBI 5대 지표 진단 (gbi_score = 0.30·D + 0.25·T + 0.25·W + 0.10·A + 0.10·C)
+                  </div>
+                  <div className="grid grid-cols-1 lg:grid-cols-[1.05fr_1.45fr] gap-5 items-start">
+                    {(() => {
+                      const stagePalette: Record<string, { bg: string; color: string; label: string }> = {
+                        GEN_2: { bg: '#fef2f2', color: '#dc2626', label: 'GEN_2 (강한 생식 조향)' },
+                        GEN_1: { bg: '#fffbeb', color: '#d97706', label: 'GEN_1 (1단계 생식 조향)' },
+                        STANDBY: { bg: '#eff6ff', color: '#2563eb', label: 'STANDBY (균형 유지 / 종료)' },
+                        VEG_1: { bg: '#ecfeff', color: '#0284c7', label: 'VEG_1 (1단계 영양 조향)' },
+                        VEG_2: { bg: '#eff6ff', color: '#1d4ed8', label: 'VEG_2 (강한 영양 조향)' },
+                      };
+                      const stInfo = stagePalette[steerResult.steering_stage];
+                      return (
+                        <div
+                          className="rounded-xl p-4 border"
+                          style={{
+                            backgroundColor: stInfo.bg,
+                            borderColor: `${stInfo.color}44`,
+                            borderLeftWidth: '5px',
+                            borderLeftColor: stInfo.color,
+                          }}
+                        >
+                          <div className="text-xs font-bold text-[#475569]">
+                            최종 생육 밸런스 지수 (gbi_score) &amp; 조향 단계
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2.5 mt-1.5">
+                            <span
+                              className="text-2xl font-extrabold font-mono-num"
+                              style={{ color: stInfo.color }}
+                            >
+                              {steerResult.gbi_score >= 0 ? '+' : ''}
+                              {steerResult.gbi_score.toFixed(4)}
+                            </span>
+                            <span
+                              className="px-2.5 py-0.5 rounded-full text-xs font-bold text-white"
+                              style={{ backgroundColor: stInfo.color }}
+                            >
+                              {stInfo.label}
+                            </span>
+                          </div>
+                          <div className="text-xs font-semibold text-[#0f172a] mt-2">
+                            진단 소견: {steerResult.tendency_label}
+                          </div>
+                        </div>
+                      );
+                    })()}
+
+                    <div className="overflow-x-auto border border-[#e2e8f0] rounded-xl">
+                      <table className="w-full text-xs">
+                        <thead className="bg-[#f1f5f9] text-[#0f172a]">
+                          <tr>
+                            <th className="px-3 py-2 text-left font-bold">지표</th>
+                            <th className="px-3 py-2 text-right font-bold">가중치</th>
+                            <th className="px-3 py-2 text-right font-bold">편차 점수 (-0.5~+0.5)</th>
+                            <th className="px-3 py-2 text-right font-bold">가중 기여</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#f1f5f9] tabular-nums">
+                          {[
+                            { name: 'D · 줄기 직경 (stem_diameter)', w: steeringCalib.weights.stem, s: steerResult.gbi_stem_score },
+                            { name: 'T · 일일 증산량 (transpiration_daily)', w: steeringCalib.weights.transpiration, s: steerResult.gbi_transp_score },
+                            { name: 'W · 야간 드라이백 (night_dryback_pct)', w: steeringCalib.weights.dryback, s: steerResult.gbi_dryback_score },
+                            { name: 'A · 화방거리·엽자세 (truss_dist_cm, posture)', w: steeringCalib.weights.truss_leaf, s: steerResult.gbi_truss_leaf_score },
+                            { name: 'C · 엽색 SPAD (leaf_spad)', w: steeringCalib.weights.spad, s: steerResult.gbi_spad_score },
+                          ].map((g) => (
+                            <tr key={g.name} className="hover:bg-[#f8fafc]">
+                              <td className="px-3 py-1.5 text-left font-medium text-[#0f172a]">{g.name}</td>
+                              <td className="px-3 py-1.5 text-right font-mono-num">{g.w.toFixed(2)}</td>
+                              <td className="px-3 py-1.5 text-right font-mono-num font-bold text-[#1d4ed8]">
+                                {g.s >= 0 ? '+' : ''}
+                                {g.s.toFixed(3)}
+                              </td>
+                              <td className="px-3 py-1.5 text-right font-mono-num">
+                                {(g.w * g.s) >= 0 ? '+' : ''}
+                                {(g.w * g.s).toFixed(4)}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Step 2 & Step 3: 5 Levers + C/N & Guardrail */}
+                <div className="space-y-3 pt-2 border-t border-[#eff6ff]">
+                  <div className="bg-[#eff6ff] text-[#0f172a] px-3 py-2 rounded-lg text-xs font-bold">
+                    [2단계] 5대 조향 레버 목표 처방 &amp; [3단계] C/N율 강도·종료 판정
+                  </div>
+                  <div className="grid grid-cols-1 lg:grid-cols-[1.35fr_1fr] gap-5 items-start">
+                    <div className="overflow-x-auto border border-[#e2e8f0] rounded-xl">
+                      <table className="w-full text-xs">
+                        <thead className="bg-[#f1f5f9] text-[#0f172a]">
+                          <tr>
+                            <th className="px-3 py-2 text-left font-bold">조향 레버</th>
+                            <th className="px-3 py-2 text-right font-bold">현재값</th>
+                            <th className="px-3 py-2 text-right font-bold text-[#1d4ed8] bg-[#dbeafe]">처방 목표값</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#f1f5f9] tabular-nums">
+                          {(() => {
+                            const dbTMean = steerBaseRow?.t_mean ?? 20.0;
+                            const dbTDay = steerBaseRow?.t_day ?? dbTMean + 3.0;
+                            const dbTNight = steerBaseRow?.t_night ?? dbTMean - 3.0;
+                            const dbDli = steerBaseRow?.dli_daily ?? 25.0;
+                            const currRtr = (dbDli * 10) / Math.max(dbTMean, 1);
+                            return [
+                              {
+                                lever: '1. 주야간 온도교차 (dif_temp / t_day · t_night)',
+                                curr: `${(dbTDay - dbTNight).toFixed(2)}°C (${dbTDay.toFixed(1)}/${dbTNight.toFixed(1)})`,
+                                target: `${steerResult.target_dif_temp.toFixed(2)}°C (${steerResult.target_t_day.toFixed(1)}/${steerResult.target_t_night.toFixed(1)})`,
+                              },
+                              {
+                                lever: '2. 근권 수분함량 (vwc)',
+                                curr: `${steerInputs.vwc.toFixed(1)}%`,
+                                target: `${steerResult.target_vwc.toFixed(1)}%`,
+                              },
+                              {
+                                lever: '3. 야간 드라이백 (night_dryback_pct)',
+                                curr: `${steerInputs.night_dryback_pct.toFixed(1)}%`,
+                                target: `${steerResult.target_night_dryback_pct.toFixed(1)}%`,
+                              },
+                              {
+                                lever: '4. 양액·배액 EC (feed_ec / drain_ec)',
+                                curr: `${steerInputs.feed_ec.toFixed(2)} / ${steerInputs.drain_ec.toFixed(2)} dS/m`,
+                                target: `${steerResult.target_feed_ec.toFixed(2)} / ${steerResult.target_drain_ec.toFixed(2)} dS/m`,
+                              },
+                              {
+                                lever: '5. 스크린·광온비 (screen1_pct · screen2_pct · rtr)',
+                                curr: `${steerInputs.screen1_pct.toFixed(0)}% · ${steerInputs.screen2_pct.toFixed(0)}% · ${currRtr.toFixed(2)}`,
+                                target: `${steerResult.target_screen1_pct.toFixed(1)}% · ${steerResult.target_screen2_pct.toFixed(1)}% · ${steerResult.target_rtr.toFixed(2)}`,
+                              },
+                            ];
+                          })().map((lv) => (
+                            <tr key={lv.lever} className="hover:bg-[#f8fafc]">
+                              <td className="px-3 py-2 text-left font-medium text-[#0f172a]">{lv.lever}</td>
+                              <td className="px-3 py-2 text-right font-mono-num text-[#475569]">{lv.curr}</td>
+                              <td className="px-3 py-2 text-right font-mono-num font-bold text-[#1d4ed8] bg-[#eff6ff]">
+                                {lv.target}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    <div className="space-y-3">
+                      {(() => {
+                        const cnOk =
+                          steerResult.cn_ratio >= steeringCalib.cn_band.min &&
+                          steerResult.cn_ratio <= steeringCalib.cn_band.max;
+                        return (
+                          <div
+                            className={`rounded-xl p-3.5 border border-l-4 text-xs ${
+                              cnOk
+                                ? 'bg-[#eff6ff] border-[#bfdbfe] border-l-[#2563eb]'
+                                : 'bg-[#fffbeb] border-[#fde68a] border-l-[#d97706]'
+                            }`}
+                          >
+                            <div className="font-bold text-[#0f172a] mb-1">
+                              C/N율 강도·종료 판정 (<code className="font-mono-num">cn_ratio = {steerResult.cn_ratio.toFixed(3)}</code> · 활성:{' '}
+                              <code className="font-mono-num">{String(steerResult.steering_active)}</code>)
+                            </div>
+                            <p className="text-[#334155] leading-relaxed">{steerResult.cn_status}</p>
+                          </div>
+                        );
+                      })()}
+
+                      <div
+                        className={`rounded-xl p-3.5 border text-xs ${
+                          steerResult.guardrail_triggered
+                            ? 'bg-[#fef2f2] border-[#fecaca]'
+                            : 'bg-[#f8fafc] border-[#cbd5e1]'
+                        }`}
+                      >
+                        <div className="font-bold text-[#0f172a] mb-1">
+                          T/R 안전 인터락 상태 (<code className="font-mono-num">tr_index = {steerInputs.tr_index.toFixed(3)}</code>)
+                        </div>
+                        <p className="text-[#334155] leading-relaxed">{steerResult.steering_guardrail}</p>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {tab2Message && (
+                  <div className="bg-[#eff6ff] border border-[#bfdbfe] rounded-xl px-4 py-3 text-sm font-semibold text-[#1e3a8a] flex items-center gap-2">
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    <span>{tab2Message}</span>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                  <button
+                    type="button"
+                    onClick={handleSaveSteeringToDb}
+                    className="py-3 rounded-xl bg-[#2563eb] hover:bg-[#1d4ed8] text-white font-bold text-sm transition-colors shadow-sm"
+                  >
+                    4.2 생육 조향 결과 통합 DB 저장
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const payload = {
+                        schema_version: '4.8.1',
+                        source_app: 'crop_steering_4_2',
+                        zone_id: steerZone,
+                        week_no: currentSteerWeek,
+                        timestamp: new Date().toISOString().slice(0, 19),
+                        steering_stage: steerResult.steering_stage,
+                        steering_active: steerResult.steering_active,
+                        steering_gain: steerResult.steering_gain,
+                        gbi_score: steerResult.gbi_score,
+                        gbi_components: {
+                          gbi_stem_score: steerResult.gbi_stem_score,
+                          gbi_transp_score: steerResult.gbi_transp_score,
+                          gbi_dryback_score: steerResult.gbi_dryback_score,
+                          gbi_truss_leaf_score: steerResult.gbi_truss_leaf_score,
+                          gbi_spad_score: steerResult.gbi_spad_score,
+                        },
+                        rtr: steerResult.target_rtr,
+                        cn_ratio: steerResult.cn_ratio,
+                        tr_index: Number(steerInputs.tr_index.toFixed(3)),
+                        dif_temp: steerResult.target_dif_temp,
+                        levers: {
+                          t_day: steerResult.target_t_day,
+                          t_night: steerResult.target_t_night,
+                          vwc: steerResult.target_vwc,
+                          night_dryback_pct: steerResult.target_night_dryback_pct,
+                          feed_ec: steerResult.target_feed_ec,
+                          drain_ec: steerResult.target_drain_ec,
+                          screen1_pct: steerResult.target_screen1_pct,
+                          screen2_pct: steerResult.target_screen2_pct,
+                        },
+                        guardrail: steerResult.steering_guardrail,
+                      };
+                      const blob = new Blob([JSON.stringify(payload, null, 2)], {
+                        type: 'application/json;charset=utf-8;',
+                      });
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement('a');
+                      a.href = url;
+                      a.download = 'steering_plan.json';
+                      a.click();
+                      URL.revokeObjectURL(url);
+                    }}
+                    className="inline-flex items-center justify-center gap-2 py-3 rounded-xl bg-[#eff6ff] hover:bg-[#dbeafe] text-[#1d4ed8] border border-[#bfdbfe] font-bold text-sm transition-colors"
+                  >
+                    <Download className="w-4 h-4" />
+                    조향 처방 교환 JSON 다운로드 (steering_plan.json)
+                  </button>
+                </div>
+              </section>
+            )}
+
+            {/* TAB 3: 일괄 파일 업로드 및 연산 */}
+            {activeTab === 'tab3' && (
               <section className="bg-white border-[1.5px] border-[#bfdbfe] rounded-b-2xl rounded-tr-2xl p-6 shadow-xs space-y-5 relative z-10">
                 <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b-2 border-[#eff6ff]">
                   <h2 className="text-lg font-bold text-[#0f172a]">
@@ -809,7 +1749,7 @@ export default function App() {
 
                 <p className="text-sm text-[#475569] leading-relaxed">
                   스마트팜 센서 및 생육 측정 원천 데이터가 담긴 CSV 파일을 업로드하면,{' '}
-                  <strong className="text-[#0f172a]">4.8.1절 공식</strong>에 따른 파생 변수와 스윙 지수가 자동으로 연산되어 통합 DB에 반영됩니다.
+                  <strong className="text-[#0f172a]">마스터 변수코드 정규화 및 4.8.1절 공식</strong>에 따른 파생 변수와 스윙 지수가 자동으로 연산되어 통합 DB에 반영됩니다.
                 </p>
 
                 <div className="border-2 border-dashed border-[#93c5fd] bg-[#f8fafc] rounded-2xl p-6 flex flex-col sm:flex-row items-center justify-between gap-4">
@@ -839,10 +1779,10 @@ export default function App() {
                   </div>
                 </div>
 
-                {tab2Message && (
+                {tab3Message && (
                   <div className="bg-[#eff6ff] border border-[#bfdbfe] rounded-xl px-4 py-3 text-sm font-semibold text-[#1e3a8a] flex items-center gap-2">
                     <CheckCircle2 className="w-4 h-4 shrink-0" />
-                    <span>{tab2Message}</span>
+                    <span>{tab3Message}</span>
                   </div>
                 )}
 
@@ -887,7 +1827,7 @@ export default function App() {
                   </div>
                 )}
 
-                {tab2Computed && (
+                {tab3Computed && (
                   <div className="space-y-3 pt-2 border-t border-[#eff6ff]">
                     <div className="flex flex-wrap items-center justify-between gap-2 bg-[#eff6ff] text-[#0f172a] px-3 py-2 rounded-lg text-xs font-bold">
                       <span>핵심 연산 지표 요약 뷰</span>
@@ -928,7 +1868,7 @@ export default function App() {
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-[#f1f5f9] tabular-nums">
-                          {tab2Computed.map((r, idx) => (
+                          {tab3Computed.map((r, idx) => (
                             <tr key={idx} className="hover:bg-[#f8fafc]">
                               <td className="px-3 py-2 text-left font-semibold">{r.zone_id}</td>
                               <td className="px-3 py-2">{r.week_no}</td>
@@ -960,16 +1900,16 @@ export default function App() {
               </section>
             )}
 
-            {/* TAB 3: DB 데이터 조회 */}
-            {activeTab === 'tab3' && (
+            {/* TAB 4: 통합 DB 조회 (4.8.1 연산 & 4.2 조향 이력 연계) */}
+            {activeTab === 'tab4' && (
               <section className="bg-white border-[1.5px] border-[#bfdbfe] rounded-b-2xl rounded-tr-2xl p-6 shadow-xs space-y-4 relative z-10">
                 <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b-2 border-[#eff6ff]">
                   <div>
                     <h2 className="text-lg font-bold text-[#0f172a]">
-                      현재 저장된 스마트팜 통합 DB 조회 (연산 결과 반영)
+                      현재 저장된 스마트팜 통합 DB 조회 (4.8.1 연산 &amp; 4.2 조향 이력 연계)
                     </h2>
                     <p className="text-xs text-[#475569] mt-0.5">
-                      smartfarm_yield_swing.db · 총 {rows.length.toLocaleString()}행 · 수집 범위: 1 ~ {maxWeek}주차
+                      smartfarm_yield_swing.db · 총 {rows.length.toLocaleString()}행 · 4.2 조향 이력 {steeredRows.length}건 · 수집 범위: 1 ~ {maxWeek}주차
                     </p>
                   </div>
                   <div className="flex items-center gap-2">
@@ -991,17 +1931,74 @@ export default function App() {
                       className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-bold bg-[#2563eb] hover:bg-[#1d4ed8] text-white transition-colors whitespace-nowrap"
                     >
                       <Download className="w-3.5 h-3.5" />
-                      CSV로 다운로드
+                      CSV로 다운로드 (yield_swing_export.csv)
                     </button>
                   </div>
                 </div>
+
+                {steeredRows.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="bg-[#eff6ff] text-[#0f172a] px-3 py-2 rounded-lg text-xs font-bold">
+                      4.2 생육 조향 저장 이력 요약 (구역·주차별 상태 · 행 클릭 시 Tab 2로 연계)
+                    </div>
+                    <div className="overflow-x-auto border border-[#e2e8f0] rounded-xl max-h-48">
+                      <table className="w-full text-xs text-right">
+                        <thead className="bg-[#f1f5f9] text-[#0f172a] sticky top-0">
+                          <tr>
+                            <th className="px-3 py-2 text-left font-bold">구역 ID</th>
+                            <th className="px-3 py-2 font-bold">주차</th>
+                            <th className="px-3 py-2 text-center font-bold">4.2 조향 단계</th>
+                            <th className="px-3 py-2 text-center font-bold">활성</th>
+                            <th className="px-3 py-2 font-bold">GBI 지수</th>
+                            <th className="px-3 py-2 font-bold">C/N 균형 지수</th>
+                            <th className="px-3 py-2 font-bold">T/R 균형 지수</th>
+                            <th className="px-3 py-2 font-bold">DIF (°C)</th>
+                            <th className="px-3 py-2 text-left font-bold">안전 인터락 상태</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#f1f5f9] tabular-nums">
+                          {steeredRows
+                            .filter((r) => dbSearchZone === 'ALL' || r.zone_id === dbSearchZone)
+                            .map((r) => (
+                              <tr
+                                key={`st-${r.zone_id}-${r.week_no}`}
+                                onClick={() => {
+                                  syncActiveTarget(r.zone_id, r.week_no, rows, true);
+                                  setActiveTab('tab2');
+                                }}
+                                className="hover:bg-[#eff6ff] cursor-pointer"
+                              >
+                                <td className="px-3 py-2 text-left font-bold text-[#0f172a]">{r.zone_id}</td>
+                                <td className="px-3 py-2">{r.week_no}주차</td>
+                                <td className="px-3 py-2 text-center">
+                                  <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-[#eff6ff] text-[#1d4ed8] border border-[#bfdbfe]">
+                                    {r.steering_stage}
+                                  </span>
+                                </td>
+                                <td className="px-3 py-2 text-center font-semibold">
+                                  {r.steering_active ? '활성' : '종료(STANDBY)'}
+                                </td>
+                                <td className="px-3 py-2 font-mono-num font-bold text-[#1d4ed8]">
+                                  {r.gbi_score !== null ? `${r.gbi_score >= 0 ? '+' : ''}${r.gbi_score.toFixed(3)}` : '-'}
+                                </td>
+                                <td className="px-3 py-2 font-mono-num">{r.cn_ratio !== null ? r.cn_ratio.toFixed(3) : '-'}</td>
+                                <td className="px-3 py-2 font-mono-num">{r.tr_index.toFixed(3)}</td>
+                                <td className="px-3 py-2 font-mono-num">{r.dif_temp.toFixed(2)}</td>
+                                <td className="px-3 py-2 text-left text-[#475569]">{r.steering_guardrail ?? '-'}</td>
+                              </tr>
+                            ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
 
                 <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold">
                   <span className="px-2.5 py-1 rounded-full bg-[#f8fafc] text-[#475569] border border-[#cbd5e1]">
                     기본: 원천 입력 데이터
                   </span>
                   <span className="px-2.5 py-1 rounded-full bg-[#eff6ff] text-[#1d4ed8] border border-[#bfdbfe]">
-                    파란색: 4.8.1절 공식 자동 연산 데이터
+                    파란색: 4.8.1절·4.2절 자동 연산/조향 데이터
                   </span>
                 </div>
 
@@ -1014,6 +2011,7 @@ export default function App() {
                           { key: 'week_no', derived: false },
                           { key: 'dli_daily', derived: false },
                           { key: 't_mean', derived: false },
+                          { key: 'dif_temp', derived: true },
                           { key: 'vpd_mean', derived: false },
                           { key: 'cum_pn_8w', derived: true },
                           { key: 'fruit_load', derived: false },
@@ -1025,6 +2023,9 @@ export default function App() {
                           { key: 'y_target', derived: false },
                           { key: 'ma_3week', derived: true },
                           { key: 'swing_index', derived: true },
+                          { key: 'steering_stage', derived: true },
+                          { key: 'gbi_score', derived: true },
+                          { key: 'cn_ratio', derived: true },
                           { key: 'grade_distribution', derived: true },
                         ].map((col) => (
                           <th
@@ -1047,6 +2048,7 @@ export default function App() {
                             <td className="px-3 py-2">{r.week_no}</td>
                             <td className="px-3 py-2">{r.dli_daily}</td>
                             <td className="px-3 py-2">{r.t_mean}</td>
+                            <td className="px-3 py-2 bg-[#eff6ff] text-[#1d4ed8] font-semibold">{r.dif_temp}</td>
                             <td className="px-3 py-2">{r.vpd_mean}</td>
                             <td className="px-3 py-2 bg-[#eff6ff] text-[#1d4ed8] font-semibold">{r.cum_pn_8w}</td>
                             <td className="px-3 py-2">{r.fruit_load}</td>
@@ -1066,6 +2068,15 @@ export default function App() {
                             >
                               {r.swing_index !== null ? `${r.swing_index.toFixed(2)}%` : '-'}
                             </td>
+                            <td className="px-3 py-2 bg-[#eff6ff] text-[#1d4ed8] font-bold">
+                              {r.steering_stage ?? '-'}
+                            </td>
+                            <td className="px-3 py-2 bg-[#eff6ff] text-[#1d4ed8] font-semibold">
+                              {r.gbi_score !== null ? `${r.gbi_score >= 0 ? '+' : ''}${r.gbi_score.toFixed(3)}` : '-'}
+                            </td>
+                            <td className="px-3 py-2 bg-[#eff6ff] text-[#1d4ed8] font-semibold">
+                              {r.cn_ratio !== null ? r.cn_ratio.toFixed(3) : '-'}
+                            </td>
                             <td className="px-3 py-2 bg-[#eff6ff] text-[#1d4ed8] font-semibold">{r.grade_distribution}%</td>
                           </tr>
                         ))}
@@ -1075,8 +2086,8 @@ export default function App() {
               </section>
             )}
 
-            {/* TAB 4: 구역별 시계열 및 9S-9P 비교 */}
-            {activeTab === 'tab4' && (
+            {/* TAB 5: 구역별 시계열 및 9S-9P 비교 */}
+            {activeTab === 'tab5' && (
               <section className="bg-white border-[1.5px] border-[#bfdbfe] rounded-b-2xl rounded-tr-2xl p-6 shadow-xs space-y-5 relative z-10">
                 <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b-2 border-[#eff6ff]">
                   <h2 className="text-lg font-bold text-[#0f172a]">
@@ -1107,12 +2118,12 @@ export default function App() {
                     <span className="text-xs font-bold text-[#475569] block">비교할 구역 선택</span>
                     <div className="flex flex-wrap items-center gap-2 pt-0.5">
                       {allZones.map((zone) => {
-                        const checked = activeZonesTab4.includes(zone);
+                        const checked = activeZonesTab5.includes(zone);
                         return (
                           <button
                             key={zone}
                             type="button"
-                            onClick={() => toggleZoneTab4(zone)}
+                            onClick={() => toggleZoneTab5(zone)}
                             className={`px-3.5 py-2 rounded-xl text-xs font-bold border transition-colors ${
                               checked
                                 ? 'bg-[#2563eb] text-white border-[#2563eb]'
@@ -1134,7 +2145,7 @@ export default function App() {
                       [{metricLabel}] 실제값(파란색) vs 9S-9P 기준선(빨간색) 비교
                     </h3>
                     <div className="flex flex-wrap items-center gap-4 text-xs font-semibold">
-                      {activeZonesTab4.map((z, idx) => {
+                      {activeZonesTab5.map((z, idx) => {
                         const zoneColors = ['#1d4ed8', '#2563eb', '#0284c7', '#4f46e5', '#0ea5e9'];
                         const c = zoneColors[idx % zoneColors.length];
                         return (
@@ -1352,8 +2363,8 @@ export default function App() {
                       )}
 
                       {/* Single Unified 9S-9P Red Benchmark Line */}
-                      {chartSeries.hasAnyBenchmark && activeZonesTab4[0] && (() => {
-                        const refZone = activeZonesTab4[0];
+                      {chartSeries.hasAnyBenchmark && activeZonesTab5[0] && (() => {
+                        const refZone = activeZonesTab5[0];
                         const pts = chartSeries.weeks
                           .map((w) => {
                             const val = chartSeries.benchByZoneWeek[refZone][w];
@@ -1388,7 +2399,7 @@ export default function App() {
                       })()}
 
                       {/* Actual Zone Lines with distinct colors */}
-                      {activeZonesTab4.map((zone, zIdx) => {
+                      {activeZonesTab5.map((zone, zIdx) => {
                         const zoneColors = ['#1d4ed8', '#2563eb', '#0284c7', '#4f46e5', '#0ea5e9'];
                         const strokeColor = zoneColors[zIdx % zoneColors.length];
                         const pts = chartSeries.weeks
@@ -1448,18 +2459,18 @@ export default function App() {
                     {hoveredWeek !== null && (
                       <div className="mt-2 px-3 py-2 rounded-lg bg-[#f8fafc] border border-[#e2e8f0] flex flex-wrap items-center gap-4 text-xs tabular-nums">
                         <span className="font-bold text-[#0f172a]">{hoveredWeek}주차 상세</span>
-                        {chartSeries.hasAnyBenchmark && activeZonesTab4[0] && (
+                        {chartSeries.hasAnyBenchmark && activeZonesTab5[0] && (
                           <span className="text-[#475569]">
                             <strong className="text-[#e74c3c]">9S-9P 표준</strong>:{' '}
                             <span className="text-[#e74c3c] font-bold">
-                              {chartSeries.benchByZoneWeek[activeZonesTab4[0]][hoveredWeek] !== null &&
-                              chartSeries.benchByZoneWeek[activeZonesTab4[0]][hoveredWeek] !== undefined
-                                ? Number(chartSeries.benchByZoneWeek[activeZonesTab4[0]][hoveredWeek]).toFixed(2)
+                              {chartSeries.benchByZoneWeek[activeZonesTab5[0]][hoveredWeek] !== null &&
+                              chartSeries.benchByZoneWeek[activeZonesTab5[0]][hoveredWeek] !== undefined
+                                ? Number(chartSeries.benchByZoneWeek[activeZonesTab5[0]][hoveredWeek]).toFixed(2)
                                 : '-'}
                             </span>
                           </span>
                         )}
-                        {activeZonesTab4.map((z, idx) => {
+                        {activeZonesTab5.map((z, idx) => {
                           const zoneColors = ['#2563eb', '#0ea5e9', '#1d4ed8', '#6366f1', '#0284c7'];
                           const c = zoneColors[idx % zoneColors.length];
                           const a = chartSeries.actualByZoneWeek[z][hoveredWeek];
@@ -1511,15 +2522,15 @@ export default function App() {
                           {chartSeries.hasAnyBenchmark && (
                             <th className="px-3 py-2 font-bold text-[#b91c1c]">9S-9P 표준 기준선</th>
                           )}
-                          {activeZonesTab4.map((z) => (
+                          {activeZonesTab5.map((z) => (
                             <th key={z} className="px-3 py-2 font-bold">{z} (실제)</th>
                           ))}
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[#f1f5f9] tabular-nums">
                         {chartSeries.weeks.map((w) => {
-                          const refVal = activeZonesTab4[0]
-                            ? chartSeries.benchByZoneWeek[activeZonesTab4[0]][w]
+                          const refVal = activeZonesTab5[0]
+                            ? chartSeries.benchByZoneWeek[activeZonesTab5[0]][w]
                             : null;
                           return (
                             <tr key={w} className="hover:bg-[#f8fafc]">
@@ -1529,7 +2540,7 @@ export default function App() {
                                   {refVal !== null && refVal !== undefined ? refVal : '-'}
                                 </td>
                               )}
-                              {activeZonesTab4.map((z) => {
+                              {activeZonesTab5.map((z) => {
                                 const a = chartSeries.actualByZoneWeek[z][w];
                                 return (
                                   <td key={z} className="px-3 py-2">
@@ -1547,15 +2558,15 @@ export default function App() {
               </section>
             )}
 
-            {/* TAB 5: 2단계 계층적 스윙 진단 */}
-            {activeTab === 'tab5' && (
+            {/* TAB 6: 4.8.1 2단계 계층적 스윙 진단 (4.2 조향 이력 연계) */}
+            {activeTab === 'tab6' && (
               <section className="bg-white border-[1.5px] border-[#bfdbfe] rounded-b-2xl rounded-tr-2xl p-6 shadow-xs space-y-5 relative z-10">
                 <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b-2 border-[#eff6ff]">
                   <h2 className="text-lg font-bold text-[#0f172a]">
-                    FAS-D 2단계 계층적 스윙 진단 시스템
+                    FAS-D 2단계 계층적 스윙 진단 시스템 (4.2 조향 이력 연계)
                   </h2>
                   <span className="text-xs font-semibold text-[#2563eb]">
-                    Macro-Micro Pearson Diagnostic
+                    Macro-Micro Pearson Diagnostic · 7주 시차 &amp; 조향 역추적
                   </span>
                 </div>
 
@@ -1576,7 +2587,8 @@ export default function App() {
                             <th className="px-3 py-2 font-bold">3주 이동평균 수확량</th>
                             <th className="px-3 py-2 font-bold">수확량 스윙 지수</th>
                             <th className="px-3 py-2 font-bold">순광합성량 8주 적산</th>
-                            <th className="px-3 py-2 font-bold">T/R율 균형 지수</th>
+                            <th className="px-3 py-2 font-bold">T/R 균형 지수</th>
+                            <th className="px-3 py-2 text-center font-bold">4.2 조향 단계</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-[#f1f5f9] tabular-nums">
@@ -1586,6 +2598,7 @@ export default function App() {
                               onClick={() => {
                                 setDiagZone(r.zone_id);
                                 setDiagWeek(r.week_no);
+                                syncActiveTarget(r.zone_id, r.week_no, rows, false);
                                 setDiagExecuted(true);
                               }}
                               className="hover:bg-[#f8fafc] cursor-pointer"
@@ -1599,6 +2612,9 @@ export default function App() {
                               </td>
                               <td className="px-3 py-2">{r.cum_pn_8w}</td>
                               <td className="px-3 py-2">{r.tr_index}</td>
+                              <td className="px-3 py-2 text-center font-bold text-[#1d4ed8]">
+                                {r.steering_stage ?? '-'}
+                              </td>
                             </tr>
                           ))}
                         </tbody>
@@ -1619,10 +2635,17 @@ export default function App() {
 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <label className="block space-y-1.5">
-                      <span className="text-xs font-bold text-[#475569]">진단 구역 선택</span>
+                      <span className="text-xs font-bold text-[#475569]">진단 구역 선택 (전역 세션 연동)</span>
                       <select
                         value={diagZone}
-                        onChange={(e) => setDiagZone(e.target.value)}
+                        onChange={(e) => {
+                          const z = e.target.value;
+                          const zWeeks = rows.filter((r) => r.zone_id === z).map((r) => r.week_no).sort((a, b) => a - b);
+                          const nextW = zWeeks.includes(currentDiagWeek) ? currentDiagWeek : (zWeeks[zWeeks.length - 1] ?? 1);
+                          setDiagZone(z);
+                          setDiagWeek(nextW);
+                          syncActiveTarget(z, nextW, rows, false);
+                        }}
                         className="w-full px-3.5 py-2.5 rounded-xl border border-[#cbd5e1] bg-[#f8fafc] text-sm font-semibold text-[#0f172a]"
                       >
                         {allZones.map((z) => (
@@ -1635,11 +2658,15 @@ export default function App() {
 
                     <label className="block space-y-1.5">
                       <span className="text-xs font-bold text-[#475569]">
-                        진단 주차 선택 (수집된 주차: 1 ~ {maxWeek}주차)
+                        진단 주차 선택 (수집된 주차: 1 ~ {maxWeek}주차 · 전역 연동)
                       </span>
                       <select
                         value={currentDiagWeek}
-                        onChange={(e) => setDiagWeek(Number(e.target.value))}
+                        onChange={(e) => {
+                          const w = Number(e.target.value);
+                          setDiagWeek(w);
+                          syncActiveTarget(diagZone, w, rows, false);
+                        }}
                         className="w-full px-3.5 py-2.5 rounded-xl border border-[#cbd5e1] bg-[#f8fafc] text-sm font-semibold text-[#0f172a] tabular-nums"
                       >
                         {diagAvailableWeeks.map((w) => (
@@ -1723,6 +2750,59 @@ export default function App() {
                       </select>
                     </label>
                   </div>
+
+                  {/* 4.2 조향 이력 & 원천 지표 편차 대조 (당해주차 + 6~8주 전) */}
+                  {diagResults && diagResults.steeringTraceRows.length > 0 && (
+                    <div className="space-y-2">
+                      <div className="bg-[#eff6ff] text-[#0f172a] px-3 py-2 rounded-lg text-xs font-bold">
+                        [조향 역추적] 당해주차 및 6~8주 전(t-8 ~ t-6) 4.2 생육 조향 상태 &amp; 원천 지표 편차 대조
+                      </div>
+                      <div className="overflow-x-auto border border-[#e2e8f0] rounded-xl">
+                        <table className="w-full text-xs text-right">
+                          <thead className="bg-[#f1f5f9] text-[#0f172a]">
+                            <tr>
+                              <th className="px-3 py-2 text-left font-bold">시점 구분</th>
+                              <th className="px-3 py-2 font-bold">주차</th>
+                              <th className="px-3 py-2 text-center font-bold">4.2 조향 단계</th>
+                              <th className="px-3 py-2 font-bold">GBI 지수</th>
+                              <th className="px-3 py-2 font-bold">C/N율</th>
+                              <th className="px-3 py-2 font-bold">T/R 지수</th>
+                              <th className="px-3 py-2 font-bold">DLI 편차 (vs 기준)</th>
+                              <th className="px-3 py-2 font-bold">평균온도 편차 (vs 기준)</th>
+                              <th className="px-3 py-2 font-bold">VWC (%)</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-[#f1f5f9] tabular-nums">
+                            {diagResults.steeringTraceRows.map((tr) => (
+                              <tr key={tr.weekNo} className="hover:bg-[#f8fafc]">
+                                <td className="px-3 py-2 text-left font-bold text-[#0f172a]">{tr.relTag}</td>
+                                <td className="px-3 py-2">{tr.weekNo}주차</td>
+                                <td className="px-3 py-2 text-center font-bold text-[#1d4ed8]">
+                                  {tr.steeringStage ?? '미기록 (Tab 2 미실행)'}
+                                </td>
+                                <td className="px-3 py-2 font-mono-num">
+                                  {tr.gbiScore !== null ? `${tr.gbiScore >= 0 ? '+' : ''}${tr.gbiScore.toFixed(3)}` : '-'}
+                                </td>
+                                <td className="px-3 py-2 font-mono-num">
+                                  {tr.cnRatio !== null ? tr.cnRatio.toFixed(2) : '-'}
+                                </td>
+                                <td className="px-3 py-2 font-mono-num">{tr.trIndex.toFixed(3)}</td>
+                                <td className="px-3 py-2 font-mono-num">
+                                  {tr.dliDelta >= 0 ? '+' : ''}
+                                  {tr.dliDelta.toFixed(2)}
+                                </td>
+                                <td className="px-3 py-2 font-mono-num">
+                                  {tr.tempDelta >= 0 ? '+' : ''}
+                                  {tr.tempDelta.toFixed(2)}°C
+                                </td>
+                                <td className="px-3 py-2 font-mono-num">{tr.vwc.toFixed(1)}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
 
                   <button
                     type="button"
@@ -1883,12 +2963,13 @@ export default function App() {
                                   Math.abs(cur.r) > Math.abs(best.r) ? cur : best
                                 )
                               : null;
+                            const lRow = diagResults.lagRow;
                             return (
                               <div className="bg-[#eff6ff] border border-[#bfdbfe] border-l-[5px] border-l-[#2563eb] rounded-xl p-4 text-sm text-[#0f172a] leading-relaxed flex items-start gap-3">
                                 <AlertTriangle className="w-5 h-5 text-[#2563eb] shrink-0 mt-0.5" />
                                 <div>
                                   <div className="font-bold mb-1">
-                                    엔지니어링 인사이트 (7주 시차 리드타임 분석)
+                                    엔지니어링 인사이트 (7주 시차 리드타임 &amp; 4.2 조향 이력 대조 분석)
                                   </div>
                                   <p className="text-xs sm:text-sm text-[#475569] space-y-1">
                                     <span className="block">
@@ -1907,16 +2988,33 @@ export default function App() {
                                       7주 전 <strong className="text-[#0f172a]">{diagResults.lagWeek}주차</strong>)으로 연결한 결과, 7주 전 일일 광량(
                                       <code className="font-mono-num">dli_daily</code>)은{' '}
                                       <code className="font-mono-num font-bold text-[#0f172a]">
-                                        {diagResults.lagRow.dli_daily.toFixed(2)}
+                                        {lRow.dli_daily.toFixed(2)}
                                       </code>
                                       , 평균온도(<code className="font-mono-num">t_mean</code>)는{' '}
                                       <code className="font-mono-num font-bold text-[#0f172a]">
-                                        {diagResults.lagRow.t_mean.toFixed(2)}
+                                        {lRow.t_mean.toFixed(2)}
                                       </code>
                                       (당해주차 일일 광량 <code className="font-mono-num">{diagTargetRow?.dli_daily.toFixed(2)}</code>)로 나타났습니다.
                                     </span>
                                     <span className="block">
-                                      즉, <strong className="text-[#0f172a]">7주 전({diagResults.lagWeek}주차)의 광·온도 환경 제어 편차</strong>가 누적되어 현재{' '}
+                                      또한{' '}
+                                      {lRow.steering_stage ? (
+                                        <>
+                                          7주 전 조향 상태는 <code className="font-mono-num font-bold">{lRow.steering_stage}</code>
+                                          {lRow.gbi_score !== null && (
+                                            <>
+                                              (GBI <code className="font-mono-num">{lRow.gbi_score >= 0 ? '+' : ''}{lRow.gbi_score.toFixed(3)}</code>
+                                              {lRow.cn_ratio !== null ? `, C/N ${lRow.cn_ratio.toFixed(2)}` : ''})
+                                            </>
+                                          )}
+                                        </>
+                                      ) : (
+                                        '7주 전 4.2 조향 이력은 미기록 상태이며'
+                                      )}
+                                      {diagTargetRow?.steering_stage
+                                        ? `, 당해주차 조향 단계는 ${diagTargetRow.steering_stage}입니다. `
+                                        : '입니다. '}
+                                      즉, <strong className="text-[#0f172a]">7주 전({diagResults.lagWeek}주차)의 광·온도 환경 제어 편차와 당시 조향 밸런스</strong>가 누적되어 현재{' '}
                                       <strong className="text-[#0f172a]">{currentDiagWeek}주차</strong>의{' '}
                                       <strong className="text-[#0f172a]">{diagResults.topFactor.label}</strong> 생리적 부하 및 수확량 스윙을 유발한{' '}
                                       <strong className="text-[#0f172a]">근본 원인(Root Cause)</strong>으로 작용했습니다.
@@ -1937,12 +3035,12 @@ export default function App() {
               </section>
             )}
 
-            {/* TAB 6: ML 수확량 & 단기 스윙 예측 (3차 고도화) */}
-            {activeTab === 'tab6' && (
+            {/* TAB 7: 4.8.2 ML 수확량 & 단기 스윙 예측 (홀드아웃 검증 + 예측 편향 보정) */}
+            {activeTab === 'tab7' && (
               <section className="bg-white border-[1.5px] border-[#bfdbfe] rounded-b-2xl rounded-tr-2xl p-6 shadow-xs space-y-5 relative z-10">
                 <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b-2 border-[#eff6ff]">
                   <h2 className="text-lg font-bold text-[#0f172a]">
-                    ML 수확량 &amp; 단기 스윙 예측 (3차 고도화 · 홀드아웃 검증 + 예측 편향 보정)
+                    ML 수확량 &amp; 단기 스윙 예측 (4.8.2 · 홀드아웃 검증 + 예측 편향 보정)
                   </h2>
                   <span className="text-xs font-semibold text-[#2563eb]">
                     9-Feature Lag Rollout · 홀드아웃 3주 검증 · 엔탈피 공조 권고
@@ -1959,10 +3057,14 @@ export default function App() {
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <label className="block space-y-1.5">
-                    <span className="text-xs font-bold text-[#475569]">예측 대상 구역 선택</span>
+                    <span className="text-xs font-bold text-[#475569]">예측 대상 구역 선택 (전역 세션 연동)</span>
                     <select
                       value={mlZone}
-                      onChange={(e) => setMlZone(e.target.value)}
+                      onChange={(e) => {
+                        const z = e.target.value;
+                        setMlZone(z);
+                        syncActiveTarget(z, currentMlBaseWeek, rows, false);
+                      }}
                       className="w-full px-3.5 py-2.5 rounded-xl border border-[#cbd5e1] bg-[#f8fafc] text-sm font-semibold text-[#0f172a]"
                     >
                       {allZones.map((z) => (
@@ -1975,11 +3077,15 @@ export default function App() {
 
                   <label className="block space-y-1.5">
                     <span className="text-xs font-bold text-[#475569]">
-                      기준 현재 주차 선택 (선택 주차까지만 학습 데이터로 사용)
+                      기준 현재 주차 선택 (선택 주차까지만 학습 데이터로 사용 · 전역 연동)
                     </span>
                     <select
                       value={currentMlBaseWeek}
-                      onChange={(e) => setMlBaseWeek(Number(e.target.value))}
+                      onChange={(e) => {
+                        const w = Number(e.target.value);
+                        setMlBaseWeek(w);
+                        syncActiveTarget(mlZone, w, rows, false);
+                      }}
                       className="w-full px-3.5 py-2.5 rounded-xl border border-[#cbd5e1] bg-[#f8fafc] text-sm font-semibold text-[#0f172a] tabular-nums"
                     >
                       {mlAvailableWeeks.map((w) => (

@@ -1,3 +1,5 @@
+export type SteeringStage = 'GEN_2' | 'GEN_1' | 'STANDBY' | 'VEG_1' | 'VEG_2';
+
 export interface SmartFarmRow {
   zone_id: string;
   week_no: number;
@@ -5,6 +7,7 @@ export interface SmartFarmRow {
   t_mean: number;
   t_day: number;
   t_night: number;
+  dif_temp: number;
   vpd_mean: number;
   vpd_max: number;
   rtr: number;
@@ -32,6 +35,30 @@ export interface SmartFarmRow {
   grade_distribution: number;
   brix_variance: number;
   x1_cum_dli_8w: number;
+  // 4.2절 작물 생육 조향 연계 필드
+  cum_pn_daily: number | null;
+  n_supply_daily: number | null;
+  cn_ratio: number | null;
+  truss_dist_cm: number | null;
+  leaf_posture_code: number | null;
+  leaf_spad: number | null;
+  transpiration_daily: number | null;
+  night_dryback_pct: number | null;
+  feed_ec: number | null;
+  drain_ec: number | null;
+  screen1_pct: number | null;
+  screen2_pct: number | null;
+  gbi_stem_score: number | null;
+  gbi_truss_leaf_score: number | null;
+  gbi_spad_score: number | null;
+  gbi_transp_score: number | null;
+  gbi_dryback_score: number | null;
+  gbi_score: number | null;
+  steering_stage: SteeringStage | null;
+  steering_active: boolean | null;
+  steering_gain: number | null;
+  steering_guardrail: string | null;
+  steering_updated_at: string | null;
 }
 
 export const FACTOR_LABELS: Record<string, string> = {
@@ -41,6 +68,7 @@ export const FACTOR_LABELS: Record<string, string> = {
   t_mean: '24시간 평균온도',
   t_day: '주간 온도',
   t_night: '야간 온도',
+  dif_temp: '주야간 온도교차 (DIF)',
   vpd_mean: '평균 증기압차',
   vpd_max: '최고 증기압차',
   rtr: '광-온 비',
@@ -68,6 +96,29 @@ export const FACTOR_LABELS: Record<string, string> = {
   swing_index: '수확량 스윙 지수',
   grade_distribution: '상품과 분포율',
   brix_variance: '당도 편차',
+  cum_pn_daily: '일일 순광합성 적산',
+  n_supply_daily: '일일 질소 공급량',
+  cn_ratio: 'C/N 균형 지수',
+  truss_dist_cm: '개화화방 거리 (cm)',
+  leaf_posture_code: '상부 엽자세 코드',
+  leaf_spad: '엽색 SPAD',
+  transpiration_daily: '일일 증산량',
+  night_dryback_pct: '야간 드라이백 (%)',
+  feed_ec: '공급 EC (dS/m)',
+  drain_ec: '배액 EC (dS/m)',
+  screen1_pct: '1차 스크린 개도 (%)',
+  screen2_pct: '2차 스크린 개도 (%)',
+  gbi_stem_score: 'GBI 줄기점수',
+  gbi_truss_leaf_score: 'GBI 화방·엽자세점수',
+  gbi_spad_score: 'GBI SPAD점수',
+  gbi_transp_score: 'GBI 증산점수',
+  gbi_dryback_score: 'GBI 드라이백점수',
+  gbi_score: 'GBI 생육밸런스 지수',
+  steering_stage: '4.2 조향 단계',
+  steering_active: '조향 활성 여부',
+  steering_gain: '조향 강도 (Gain)',
+  steering_guardrail: '안전 인터락 상태',
+  steering_updated_at: '조향 판정 시각',
 };
 
 export const NUMERIC_CHART_KEYS: string[] = [
@@ -80,6 +131,7 @@ export const NUMERIC_CHART_KEYS: string[] = [
   't_mean',
   't_day',
   't_night',
+  'dif_temp',
   'vpd_mean',
   'vpd_max',
   'rtr',
@@ -117,14 +169,17 @@ export function calculateDerivedVariables(rows: Partial<SmartFarmRow>[]): SmartF
   const normalized: SmartFarmRow[] = rows.map((r) => {
     const dli = Number(r.dli_daily ?? 25);
     const tMean = Number(r.t_mean ?? 20);
+    const tDay = Number(r.t_day ?? tMean + 3);
+    const tNight = Number(r.t_night ?? tMean - 3);
     const rhMean = Number(r.rh_mean ?? 75);
     return {
       zone_id: String(r.zone_id ?? 'Zone_A'),
       week_no: Number(r.week_no ?? 1),
       dli_daily: dli,
       t_mean: tMean,
-      t_day: Number(r.t_day ?? tMean + 3),
-      t_night: Number(r.t_night ?? tMean - 3),
+      t_day: tDay,
+      t_night: tNight,
+      dif_temp: Number((r.dif_temp ?? tDay - tNight).toFixed(2)),
       vpd_mean: Number(r.vpd_mean ?? 1.3),
       vpd_max: Number(r.vpd_max ?? 1.8),
       rtr: r.rtr !== undefined ? Number(r.rtr) : (dli * 10) / Math.max(tMean, 1),
@@ -152,6 +207,29 @@ export function calculateDerivedVariables(rows: Partial<SmartFarmRow>[]): SmartF
       grade_distribution: 0,
       brix_variance: 0,
       x1_cum_dli_8w: 0,
+      cum_pn_daily: r.cum_pn_daily ?? null,
+      n_supply_daily: r.n_supply_daily ?? null,
+      cn_ratio: r.cn_ratio ?? null,
+      truss_dist_cm: r.truss_dist_cm ?? null,
+      leaf_posture_code: r.leaf_posture_code ?? null,
+      leaf_spad: r.leaf_spad ?? null,
+      transpiration_daily: r.transpiration_daily ?? null,
+      night_dryback_pct: r.night_dryback_pct ?? null,
+      feed_ec: r.feed_ec ?? null,
+      drain_ec: r.drain_ec ?? null,
+      screen1_pct: r.screen1_pct ?? null,
+      screen2_pct: r.screen2_pct ?? null,
+      gbi_stem_score: r.gbi_stem_score ?? null,
+      gbi_truss_leaf_score: r.gbi_truss_leaf_score ?? null,
+      gbi_spad_score: r.gbi_spad_score ?? null,
+      gbi_transp_score: r.gbi_transp_score ?? null,
+      gbi_dryback_score: r.gbi_dryback_score ?? null,
+      gbi_score: r.gbi_score ?? null,
+      steering_stage: r.steering_stage ?? null,
+      steering_active: r.steering_active ?? null,
+      steering_gain: r.steering_gain ?? null,
+      steering_guardrail: r.steering_guardrail ?? null,
+      steering_updated_at: r.steering_updated_at ?? null,
     };
   });
 
@@ -248,6 +326,8 @@ export function getBenchmarkValue(_zoneId: string, weekNo: number, metricKey: st
       return Number((21.2 + 3.4 * ((seasonal + 1) / 2)).toFixed(2));
     case 't_night':
       return Number((15.6 + 3.0 * ((seasonal + 1) / 2)).toFixed(2));
+    case 'dif_temp':
+      return Number((5.6 + 0.4 * ((seasonal + 1) / 2)).toFixed(2));
     case 'vpd_mean':
       return Number((1.1 + 0.4 * ((seasonal + 1) / 2)).toFixed(2));
     case 'vpd_max':
@@ -359,7 +439,351 @@ export function buildInitialSeedData(): SmartFarmRow[] {
     }
   }
 
-  return calculateDerivedVariables(rawRows);
+  const computed = calculateDerivedVariables(rawRows);
+
+  // Seed realistic 4.2 Crop Steering history for key Zone_A weeks (demonstrating Tab 4 & Tab 6 lag traceability)
+  const seedSteeringSpecs: Record<
+    number,
+    {
+      trussDist: number;
+      posture: number;
+      spad: number;
+      transp: number;
+      dryback: number;
+      nSupplyBias: number;
+      feedEc: number;
+      drainEc: number;
+      sc1: number;
+      sc2: number;
+      updatedAt: string;
+    }
+  > = {
+    13: { trussDist: 18.0, posture: 1, spad: 49.0, transp: 3.6, dryback: 8.5, nSupplyBias: 0.88, feedEc: 2.4, drainEc: 3.0, sc1: 25, sc2: 15, updatedAt: '2026-03-30T09:15:00' },
+    14: { trussDist: 17.5, posture: 1, spad: 48.0, transp: 3.4, dryback: 9.2, nSupplyBias: 0.92, feedEc: 2.5, drainEc: 3.2, sc1: 20, sc2: 12, updatedAt: '2026-04-06T09:15:00' },
+    22: { trussDist: 16.5, posture: 0, spad: 46.5, transp: 3.3, dryback: 11.0, nSupplyBias: 0.98, feedEc: 2.6, drainEc: 3.4, sc1: 15, sc2: 10, updatedAt: '2026-06-01T09:15:00' },
+    23: { trussDist: 17.8, posture: 1, spad: 48.5, transp: 3.7, dryback: 8.8, nSupplyBias: 0.89, feedEc: 2.45, drainEc: 3.1, sc1: 20, sc2: 10, updatedAt: '2026-06-08T09:15:00' },
+    24: { trussDist: 16.2, posture: 0, spad: 46.0, transp: 3.2, dryback: 11.4, nSupplyBias: 1.00, feedEc: 2.65, drainEc: 3.45, sc1: 12, sc2: 8, updatedAt: '2026-06-15T09:15:00' },
+    30: { trussDist: 14.2, posture: -1, spad: 43.0, transp: 2.6, dryback: 14.5, nSupplyBias: 1.15, feedEc: 2.9, drainEc: 3.9, sc1: 10, sc2: 5, updatedAt: '2026-07-27T09:15:00' },
+  };
+
+  return computed.map((row) => {
+    const spec = row.zone_id === 'Zone_A' ? seedSteeringSpecs[row.week_no] : undefined;
+    if (!spec) return row;
+    const cumPnDaily = Number(Math.max(8.0, row.cum_pn_8w / 56.0).toFixed(2));
+    const nSupplyDaily = Number((cumPnDaily * spec.nSupplyBias).toFixed(2));
+    const refStem = getBenchmarkValue(row.zone_id, row.week_no, 'stem_diameter');
+    const sRes = computeCropSteering(
+      {
+        stem_diameter: row.stem_diameter,
+        ref_stem_diameter: refStem,
+        truss_dist_cm: spec.trussDist,
+        leaf_posture_code: spec.posture,
+        leaf_spad: spec.spad,
+        transpiration_daily: spec.transp,
+        night_dryback_pct: spec.dryback,
+        cum_pn_daily: cumPnDaily,
+        n_supply_daily: nSupplyDaily,
+        tr_index: row.tr_index,
+        cwsi: row.cwsi,
+        vwc: row.vwc,
+        t_mean: row.t_mean,
+        t_day: row.t_day,
+        t_night: row.t_night,
+        dli_daily: row.dli_daily,
+        feed_ec: spec.feedEc,
+        drain_ec: spec.drainEc,
+        screen1_pct: spec.sc1,
+        screen2_pct: spec.sc2,
+      },
+      DEFAULT_STEERING_CALIB
+    );
+    return {
+      ...row,
+      cum_pn_daily: cumPnDaily,
+      n_supply_daily: nSupplyDaily,
+      cn_ratio: sRes.cn_ratio,
+      truss_dist_cm: spec.trussDist,
+      leaf_posture_code: spec.posture,
+      leaf_spad: spec.spad,
+      transpiration_daily: spec.transp,
+      night_dryback_pct: spec.dryback,
+      feed_ec: spec.feedEc,
+      drain_ec: spec.drainEc,
+      screen1_pct: spec.sc1,
+      screen2_pct: spec.sc2,
+      gbi_stem_score: sRes.gbi_stem_score,
+      gbi_truss_leaf_score: sRes.gbi_truss_leaf_score,
+      gbi_spad_score: sRes.gbi_spad_score,
+      gbi_transp_score: sRes.gbi_transp_score,
+      gbi_dryback_score: sRes.gbi_dryback_score,
+      gbi_score: sRes.gbi_score,
+      steering_stage: sRes.steering_stage,
+      steering_active: sRes.steering_active,
+      steering_gain: sRes.steering_gain,
+      steering_guardrail: sRes.steering_guardrail,
+      steering_updated_at: spec.updatedAt,
+    };
+  });
+}
+
+export interface SteeringCalibConfig {
+  schema_version: string;
+  weights: {
+    stem: number;
+    transpiration: number;
+    dryback: number;
+    truss_leaf: number;
+    spad: number;
+  };
+  references: {
+    stem_diameter: number;
+    truss_dist_cm: number;
+    leaf_spad: number;
+    transpiration_daily: number;
+    night_dryback_pct: number;
+  };
+  cn_band: {
+    target: number;
+    min: number;
+    max: number;
+  };
+  guardrails: {
+    tr_index_min: number;
+    cwsi_max: number;
+    vwc_min: number;
+  };
+}
+
+export const DEFAULT_STEERING_CALIB: SteeringCalibConfig = {
+  schema_version: '4.8.1',
+  weights: {
+    stem: 0.3,
+    transpiration: 0.25,
+    dryback: 0.25,
+    truss_leaf: 0.1,
+    spad: 0.1,
+  },
+  references: {
+    stem_diameter: 11.0,
+    truss_dist_cm: 16.0,
+    leaf_spad: 46.0,
+    transpiration_daily: 3.2,
+    night_dryback_pct: 11.5,
+  },
+  cn_band: {
+    target: 1.0,
+    min: 0.9,
+    max: 1.1,
+  },
+  guardrails: {
+    tr_index_min: 2.2,
+    cwsi_max: 0.35,
+    vwc_min: 50.0,
+  },
+};
+
+export interface SteeringInput {
+  stem_diameter: number;
+  ref_stem_diameter?: number | null;
+  truss_dist_cm: number;
+  leaf_posture_code: number;
+  leaf_spad: number;
+  transpiration_daily: number;
+  night_dryback_pct: number;
+  cum_pn_daily: number;
+  n_supply_daily: number;
+  tr_index: number;
+  cwsi: number;
+  vwc: number;
+  t_mean: number;
+  t_day: number;
+  t_night: number;
+  dli_daily: number;
+  feed_ec: number;
+  drain_ec: number;
+  screen1_pct: number;
+  screen2_pct: number;
+}
+
+export interface SteeringResult {
+  gbi_stem_score: number;
+  gbi_truss_leaf_score: number;
+  gbi_spad_score: number;
+  gbi_transp_score: number;
+  gbi_dryback_score: number;
+  gbi_score: number;
+  tendency_label: string;
+  raw_stage: SteeringStage;
+  steering_stage: SteeringStage;
+  steering_active: boolean;
+  steering_gain: number;
+  cn_ratio: number;
+  cn_status: string;
+  guardrail_triggered: boolean;
+  steering_guardrail: string;
+  target_dif_temp: number;
+  target_t_day: number;
+  target_t_night: number;
+  target_vwc: number;
+  target_night_dryback_pct: number;
+  target_feed_ec: number;
+  target_drain_ec: number;
+  target_screen1_pct: number;
+  target_screen2_pct: number;
+  target_rtr: number;
+}
+
+export function computeCropSteering(
+  params: SteeringInput,
+  calib: SteeringCalibConfig = DEFAULT_STEERING_CALIB
+): SteeringResult {
+  const { weights: wCfg, references: refCfg, cn_band: cnCfg, guardrails: grCfg } = calib;
+
+  const refStem = params.ref_stem_diameter ?? refCfg.stem_diameter;
+  const dScore = clip((params.stem_diameter - refStem) / 2.5, -0.5, 0.5);
+  const aScore = clip(
+    ((params.truss_dist_cm - refCfg.truss_dist_cm) / 6.0) * 0.65 + params.leaf_posture_code * 0.25,
+    -0.5,
+    0.5
+  );
+  const cScore = clip((params.leaf_spad - refCfg.leaf_spad) / 12.0, -0.5, 0.5);
+  const tScore = clip((params.transpiration_daily - refCfg.transpiration_daily) / 1.6, -0.5, 0.5);
+  const wScore = clip((refCfg.night_dryback_pct - params.night_dryback_pct) / 8.0, -0.5, 0.5);
+
+  const gbiScore =
+    wCfg.stem * dScore +
+    wCfg.transpiration * tScore +
+    wCfg.dryback * wScore +
+    wCfg.truss_leaf * aScore +
+    wCfg.spad * cScore;
+
+  let rawStage: SteeringStage;
+  let tendencyLabel: string;
+  if (gbiScore >= 0.22) {
+    rawStage = 'GEN_2';
+    tendencyLabel = '강한 영양생장 성향 (+) → 생식 조향 2단계 필요';
+  } else if (gbiScore >= 0.08) {
+    rawStage = 'GEN_1';
+    tendencyLabel = '완만한 영양생장 성향 (+) → 생식 조향 1단계 필요';
+  } else if (gbiScore <= -0.22) {
+    rawStage = 'VEG_2';
+    tendencyLabel = '강한 생식생장 성향 (-) → 영양 조향 2단계 필요';
+  } else if (gbiScore <= -0.08) {
+    rawStage = 'VEG_1';
+    tendencyLabel = '완만한 생식생장 성향 (-) → 영양 조향 1단계 필요';
+  } else {
+    rawStage = 'STANDBY';
+    tendencyLabel = '영양·생식 균형 유지 (±0.08 이내)';
+  }
+
+  const cnRatio = params.cum_pn_daily / Math.max(0.1, params.n_supply_daily);
+  const cnMin = cnCfg.min;
+  const cnMax = cnCfg.max;
+
+  let finalStage: SteeringStage = rawStage;
+  let gain = 0;
+  let steeringActive = false;
+  let cnStatus = '';
+
+  if (rawStage === 'STANDBY') {
+    gain = 0;
+    steeringActive = false;
+    cnStatus = 'GBI 균형 구간 진입 → 조향 대기(STANDBY)';
+  } else if (cnRatio >= cnMin && cnRatio <= cnMax && Math.abs(gbiScore) < 0.12) {
+    finalStage = 'STANDBY';
+    gain = 0;
+    steeringActive = false;
+    cnStatus = `C/N율(${cnRatio.toFixed(2)}) 정상 밴드(${cnMin.toFixed(2)}~${cnMax.toFixed(2)}) 복귀 & GBI 안정 → 조향 자동 종료(STANDBY)`;
+  } else {
+    steeringActive = true;
+    gain = rawStage === 'GEN_2' || rawStage === 'VEG_2' ? 1.25 : 1.0;
+    if (cnRatio < cnMin) {
+      if (rawStage.startsWith('GEN')) {
+        gain *= 1.2;
+        cnStatus = `C/N율(${cnRatio.toFixed(2)} < ${cnMin.toFixed(2)}) 질소 과다 성향 → 생식 조향 강도 상향 (Gain ${gain.toFixed(2)}x)`;
+      } else {
+        gain *= 0.7;
+        cnStatus = `C/N율(${cnRatio.toFixed(2)} < ${cnMin.toFixed(2)}) 질소 여유 → 영양 조향 강도 감쇄 (Gain ${gain.toFixed(2)}x)`;
+      }
+    } else if (cnRatio > cnMax) {
+      if (rawStage.startsWith('GEN')) {
+        gain *= 0.7;
+        cnStatus = `C/N율(${cnRatio.toFixed(2)} > ${cnMax.toFixed(2)}) 탄수화물 과다/질소 부족 → 생식 조향 강도 감쇄 (Gain ${gain.toFixed(2)}x)`;
+      } else {
+        gain *= 1.2;
+        cnStatus = `C/N율(${cnRatio.toFixed(2)} > ${cnMax.toFixed(2)}) 생식 과부하 우려 → 영양 조향 강도 상향 (Gain ${gain.toFixed(2)}x)`;
+      }
+    } else {
+      cnStatus = `C/N율(${cnRatio.toFixed(2)}) 정상 밴드(${cnMin.toFixed(2)}~${cnMax.toFixed(2)}) 내 유지 → 표준 강도 처방 (Gain ${gain.toFixed(2)}x)`;
+    }
+  }
+
+  const guardrailMsgs: string[] = [];
+  if (finalStage.startsWith('GEN') && params.tr_index < grCfg.tr_index_min) {
+    if (finalStage === 'GEN_2') finalStage = 'GEN_1';
+    gain = Math.min(gain, 0.6);
+    guardrailMsgs.push(
+      `T/R 불균형(tr_index=${params.tr_index.toFixed(2)} < ${grCfg.tr_index_min.toFixed(2)}) → GEN_2→GEN_1 하향 및 Gain 0.60 제한`
+    );
+  }
+  if (finalStage.startsWith('GEN') && (params.cwsi >= grCfg.cwsi_max || params.vwc <= grCfg.vwc_min)) {
+    gain = Math.min(gain, 0.65);
+    guardrailMsgs.push(
+      `수분 스트레스 주의(CWSI=${params.cwsi.toFixed(2)}, VWC=${params.vwc.toFixed(1)}%) → 건조 조향 폭 제한`
+    );
+  }
+  const guardrailText = guardrailMsgs.length > 0 ? guardrailMsgs.join(' | ') : '정상 (인터락 미발동)';
+
+  const intensityMap: Record<SteeringStage, number> = {
+    GEN_2: 1.6,
+    GEN_1: 1.0,
+    STANDBY: 0.0,
+    VEG_1: -1.0,
+    VEG_2: -1.6,
+  };
+  const genIntensity = intensityMap[finalStage];
+  const baseDif = params.t_day - params.t_night;
+
+  const targetDif = clip(baseDif + 1.8 * genIntensity * gain, 2.5, 11.0);
+  const targetTDay = Number((params.t_mean + targetDif / 2.0).toFixed(2));
+  const targetTNight = Number((params.t_mean - targetDif / 2.0).toFixed(2));
+  const targetVwc = clip(params.vwc - 2.5 * genIntensity * gain, 52.0, 68.0);
+  const targetDryback = clip(params.night_dryback_pct + 2.2 * genIntensity * gain, 6.0, 17.5);
+  const targetFeedEc = clip(params.feed_ec + 0.25 * genIntensity * gain, 2.0, 3.6);
+  const targetDrainEc = clip(params.drain_ec + 0.35 * genIntensity * gain, 2.5, 4.8);
+  const targetSc1 = clip(params.screen1_pct - 8.0 * genIntensity * gain, 0.0, 80.0);
+  const targetSc2 = clip(params.screen2_pct - 5.0 * genIntensity * gain, 0.0, 80.0);
+  const targetRtr = Number(
+    ((params.dli_daily * 10.0) / Math.max(params.t_mean - 0.35 * genIntensity * gain, 12.0)).toFixed(2)
+  );
+
+  return {
+    gbi_stem_score: Number(dScore.toFixed(3)),
+    gbi_truss_leaf_score: Number(aScore.toFixed(3)),
+    gbi_spad_score: Number(cScore.toFixed(3)),
+    gbi_transp_score: Number(tScore.toFixed(3)),
+    gbi_dryback_score: Number(wScore.toFixed(3)),
+    gbi_score: Number(gbiScore.toFixed(4)),
+    tendency_label: tendencyLabel,
+    raw_stage: rawStage,
+    steering_stage: finalStage,
+    steering_active: steeringActive,
+    steering_gain: Number(gain.toFixed(2)),
+    cn_ratio: Number(cnRatio.toFixed(3)),
+    cn_status: cnStatus,
+    guardrail_triggered: guardrailMsgs.length > 0,
+    steering_guardrail: guardrailText,
+    target_dif_temp: Number(targetDif.toFixed(2)),
+    target_t_day: targetTDay,
+    target_t_night: targetTNight,
+    target_vwc: Number(targetVwc.toFixed(1)),
+    target_night_dryback_pct: Number(targetDryback.toFixed(1)),
+    target_feed_ec: Number(targetFeedEc.toFixed(2)),
+    target_drain_ec: Number(targetDrainEc.toFixed(2)),
+    target_screen1_pct: Number(targetSc1.toFixed(1)),
+    target_screen2_pct: Number(targetSc2.toFixed(1)),
+    target_rtr: targetRtr,
+  };
 }
 
 function logGamma(z: number): number {
