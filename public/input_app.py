@@ -3051,6 +3051,9 @@ with tab6:
                             st.dataframe(pd.DataFrame(trace_rows), use_container_width=True, hide_index=True)
 
                         if st.button("🔬 2단계 계층적 상관분석(Macro-Micro) 실행", key="tab6_analysis_button", use_container_width=True):
+                            st.session_state["tab6_diag_executed"] = True
+
+                        if st.session_state.get("tab6_diag_executed", False):
                             zone_df = zone_diag_df
 
                             st.markdown("---")
@@ -3073,8 +3076,83 @@ with tab6:
                                 })
 
                             macro_result_df = pd.DataFrame(macro_records)
-                            sig_candidates = [rec for rec in macro_records if rec["is_sig"]]
+                            sig_candidates = sorted(
+                                [rec for rec in macro_records if rec["is_sig"]],
+                                key=lambda rec: abs(rec["_r"]),
+                                reverse=True,
+                            )
                             has_significant_factor = len(sig_candidates) > 0
+                            best_rec = sig_candidates[0] if has_significant_factor else None
+
+                            micro_meta = [
+                                ("dli_daily", "mol/m²/d"),
+                                ("t_mean", "°C"),
+                                ("vpd_mean", "kPa"),
+                                ("fruit_load", "개/m²"),
+                                ("vwc", "%"),
+                                ("drainage_rate", "%"),
+                            ]
+                            micro_by_factor = {}
+                            if has_significant_factor:
+                                for sf_rec in sig_candidates:
+                                    sf_key = sf_rec["var_key"]
+                                    f_rows = []
+                                    for m_key, m_unit in micro_meta:
+                                        mr_val, mp_val, mn_val = calc_pearson_stats(zone_df[m_key], zone_df[sf_key])
+                                        m_sig = (abs(mr_val) >= r_threshold) and (mp_val < p_threshold) and (mn_val >= 4)
+                                        f_rows.append({
+                                            "var_key": m_key,
+                                            "unit": m_unit,
+                                            "원천 센서 설명": FACTOR_LABELS.get(m_key, m_key),
+                                            "r": mr_val,
+                                            "abs_r": abs(mr_val),
+                                            "p_val": mp_val,
+                                            "n": mn_val,
+                                            "is_sig": m_sig,
+                                        })
+                                    micro_by_factor[sf_key] = f_rows
+
+                            lag_week = max(1, selected_week - 7)
+                            lag_row = zone_df[zone_df["week_no"] == lag_week]
+                            l_row_first = lag_row.iloc[0] if len(lag_row) > 0 else None
+
+                            common_micro_summary = []
+                            if has_significant_factor:
+                                total_sig_cnt = len(sig_candidates)
+                                for m_key, m_unit in micro_meta:
+                                    linked_items = []
+                                    for sf_rec in sig_candidates:
+                                        sf_key = sf_rec["var_key"]
+                                        m_item = next(it for it in micro_by_factor[sf_key] if it["var_key"] == m_key)
+                                        linked_items.append((sf_rec, m_item))
+                                    affected_items = [(sf_rec, m_item) for sf_rec, m_item in linked_items if m_item["is_sig"]]
+                                    affected_cnt = len(affected_items)
+                                    avg_abs_r = sum(m_item["abs_r"] for _, m_item in linked_items) / max(1, len(linked_items))
+                                    lag_obs = (
+                                        float(l_row_first[m_key])
+                                        if l_row_first is not None and pd.notna(l_row_first.get(m_key))
+                                        else None
+                                    )
+                                    curr_obs = (
+                                        float(target_row[m_key])
+                                        if pd.notna(target_row.get(m_key))
+                                        else None
+                                    )
+                                    common_micro_summary.append({
+                                        "var_key": m_key,
+                                        "label": FACTOR_LABELS.get(m_key, m_key),
+                                        "unit": m_unit,
+                                        "affected_count": affected_cnt,
+                                        "total_sig": total_sig_cnt,
+                                        "affected_labels": [sf_rec["핵심 인자 설명"] for sf_rec, _ in affected_items],
+                                        "avg_abs_r": avg_abs_r,
+                                        "lag_val": lag_obs,
+                                        "curr_val": curr_obs,
+                                    })
+                                common_micro_summary.sort(
+                                    key=lambda item: (item["affected_count"], item["avg_abs_r"]),
+                                    reverse=True,
+                                )
 
                             res_col1, res_col2 = st.columns(2, gap="large")
 
@@ -3086,15 +3164,16 @@ with tab6:
                                 display_macro_df = macro_result_df[["핵심 인자 설명", "Pearson (r)", "|r|", "p-value", "유의성 검증"]]
                                 st.dataframe(display_macro_df, use_container_width=True, hide_index=True)
 
-                                if has_significant_factor:
-                                    best_rec = max(sig_candidates, key=lambda rec: abs(rec["_r"]))
+                                if has_significant_factor and best_rec is not None:
                                     top_factor = best_rec["var_key"]
                                     top_r = best_rec["_r"]
                                     top_p = best_rec["_p"]
                                     top_factor_name = best_rec["핵심 인자 설명"]
+                                    sig_names_str = ", ".join(rec["핵심 인자 설명"] for rec in sig_candidates)
                                     st.info(
-                                        f"⚡ **1단계 진단 결과**: {selected_week}주차 스윙에 통계적으로 유의미한 영향을 미친 핵심 인자는 "
-                                        f"**'{top_factor_name}'**이며, 상관계수 `r = {top_r:.4f}` (`|r| = {abs(top_r):.4f}`, `p = {top_p:.4f}`)입니다."
+                                        f"⚡ **1단계 진단 결과**: {selected_week}주차 스윙에 통계적으로 유의미한 인자는 "
+                                        f"**총 {len(sig_candidates)}개** (`{sig_names_str}`)이며, 최상위 인자는 "
+                                        f"**'{top_factor_name}'** (`r = {top_r:.4f}`, `|r| = {abs(top_r):.4f}`, `p = {top_p:.4f}`)입니다."
                                     )
                                 else:
                                     max_obs = max(macro_records, key=lambda rec: abs(rec["_r"])) if macro_records else None
@@ -3112,23 +3191,41 @@ with tab6:
                             with res_col2:
                                 top_micro_name = ""
                                 top_micro_r = 0.0
-                                if has_significant_factor:
-                                    st.markdown(f'<div class="sf-group-label">[2단계] Micro 원인 추적 ({top_factor_name} vs 원천 센서)</div>', unsafe_allow_html=True)
-                                    micro_vars = ["dli_daily", "t_mean", "vpd_mean", "fruit_load", "vwc", "drainage_rate"]
-                                    micro_records = []
-                                    for m_key in micro_vars:
-                                        mr_val, mp_val, _ = calc_pearson_stats(zone_df[m_key], zone_df[top_factor])
-                                        micro_records.append({
-                                            "원천 센서 설명": FACTOR_LABELS.get(m_key, m_key),
-                                            f"Correlation (r) with {top_factor}": round(mr_val, 4),
-                                            "p-value": round(mp_val, 4),
-                                            "_r": mr_val,
-                                        })
-                                    if micro_records:
-                                        best_micro = max(micro_records, key=lambda rec: abs(rec["_r"]))
+                                if has_significant_factor and best_rec is not None:
+                                    sig_keys = [rec["var_key"] for rec in sig_candidates]
+                                    sig_label_map = {
+                                        rec["var_key"]: f"{rec['핵심 인자 설명']} (r = {rec['_r']:.4f}, p = {rec['_p']:.4f})"
+                                        for rec in sig_candidates
+                                    }
+                                    if st.session_state.get("tab6_micro_factor_select") not in sig_keys:
+                                        st.session_state["tab6_micro_factor_select"] = sig_keys[0]
+                                    sel_micro_factor = st.selectbox(
+                                        f"상세 추적할 1단계 유의미 인자 선택 (총 {len(sig_keys)}개 모두 2단계 연산 완료)",
+                                        options=sig_keys,
+                                        format_func=lambda k: sig_label_map.get(k, k),
+                                        key="tab6_micro_factor_select",
+                                    )
+                                    sel_factor_name = FACTOR_LABELS.get(sel_micro_factor, sel_micro_factor)
+                                    st.markdown(
+                                        f'<div class="sf-group-label">[2단계] Micro 원인 추적 — 개별 유의미 인자 상세 ({sel_factor_name} vs 원천 센서)</div>',
+                                        unsafe_allow_html=True,
+                                    )
+                                    detail_rows = micro_by_factor.get(sel_micro_factor, [])
+                                    top_factor_micro = micro_by_factor.get(best_rec["var_key"], [])
+                                    if top_factor_micro:
+                                        best_micro = max(top_factor_micro, key=lambda rec: rec["abs_r"])
                                         top_micro_name = best_micro["원천 센서 설명"]
-                                        top_micro_r = best_micro["_r"]
-                                    micro_df = pd.DataFrame(micro_records)[["원천 센서 설명", f"Correlation (r) with {top_factor}", "p-value"]]
+                                        top_micro_r = best_micro["r"]
+
+                                    micro_df = pd.DataFrame([
+                                        {
+                                            "원천 센서 설명": it["원천 센서 설명"],
+                                            f"Correlation (r) with {sel_micro_factor}": round(it["r"], 4),
+                                            "p-value": round(it["p_val"], 4),
+                                            "유의성": "✅ 유의미" if it["is_sig"] else "⚪ 미달",
+                                        }
+                                        for it in detail_rows
+                                    ])
                                     st.dataframe(micro_df, use_container_width=True, hide_index=True)
                                 else:
                                     st.markdown('<div class="sf-group-label">[2단계] Micro 원인 추적 (실행 보류)</div>', unsafe_allow_html=True)
@@ -3139,13 +3236,59 @@ with tab6:
                                         "노이즈 기반의 2단계 Micro 추적 및 7주 시차 리드타임 인사이트 생성을 중단했습니다."
                                     )
 
-                            if has_significant_factor:
+                            if has_significant_factor and common_micro_summary:
                                 st.markdown("<div style='height:0.5rem;'></div>", unsafe_allow_html=True)
-                                lag_week = max(1, selected_week - 7)
-                                lag_row = zone_df[zone_df["week_no"] == lag_week]
+                                st.markdown(
+                                    f'<div class="sf-group-label">🧭 [2단계 종합] 공통 원인 원천 센서 종합 분석 (1단계 유의미 인자 {len(sig_candidates)}종 통합 · {lag_week}주차 t-7 관측값 대조)</div>',
+                                    unsafe_allow_html=True,
+                                )
+                                common_df = pd.DataFrame([
+                                    {
+                                        "원천 센서 설명": f"{c['label']} ({c['var_key']})",
+                                        "영향 인자 수 (유의/전체)": f"{c['affected_count']} / {c['total_sig']}",
+                                        "영향 받은 1단계 유의미 인자": ", ".join(c["affected_labels"]) if c["affected_labels"] else "-",
+                                        "평균 상관계수 |r|": round(c["avg_abs_r"], 4),
+                                        "7주 전(t-7) 실제 관측값": f"{c['lag_val']:.2f} {c['unit']}" if c["lag_val"] is not None else "-",
+                                        "당해주차(t) 관측값": f"{c['curr_val']:.2f} {c['unit']}" if c["curr_val"] is not None else "-",
+                                    }
+                                    for c in common_micro_summary
+                                ])
+                                st.dataframe(common_df, use_container_width=True, hide_index=True)
 
-                                if len(lag_row) > 0:
-                                    l_row = lag_row.iloc[0]
+                                top_common = common_micro_summary[0]
+                                strong_commons = [c for c in common_micro_summary if c["affected_count"] > 0]
+                                if strong_commons:
+                                    top_lag_str = f", 7주 전({lag_week}주차) 관측값 <code>{top_common['lag_val']:.2f} {top_common['unit']}</code>" if top_common["lag_val"] is not None else ""
+                                    extra_str = ""
+                                    if len(strong_commons) > 1:
+                                        extra_parts = [
+                                            f"{c['label']}({c['affected_count']}/{c['total_sig']}, 평균 |r|={c['avg_abs_r']:.4f}"
+                                            + (f", t-7={c['lag_val']:.2f} {c['unit']}" if c["lag_val"] is not None else "")
+                                            + ")"
+                                            for c in strong_commons[1:3]
+                                        ]
+                                        extra_str = f" 추가 공통 영향 센서: {' · '.join(extra_parts)}."
+                                    common_insight_html = (
+                                        f"<strong>공통 원인 원천 센서 요약 인사이트:</strong> 1단계 유의미 인자 <strong>{len(sig_candidates)}종</strong> 전반에 가장 공통적으로 유의미하게 작용한 핵심 원천 센서는 "
+                                        f"<strong>{top_common['label']}</strong>(<code>{top_common['affected_count']} / {top_common['total_sig']}</code>개 인자 영향, "
+                                        f"평균 <code>|r| = {top_common['avg_abs_r']:.4f}</code>{top_lag_str})입니다.{extra_str}"
+                                    )
+                                else:
+                                    top_lag_str = f", t-7={top_common['lag_val']:.2f} {top_common['unit']}" if top_common["lag_val"] is not None else ""
+                                    common_insight_html = (
+                                        f"<strong>공통 원인 원천 센서 요약 인사이트:</strong> 1단계 유의미 인자 {len(sig_candidates)}종에 대해 설정된 임계 기준"
+                                        f"(<code>|r| ≥ {r_threshold:.2f}</code>, <code>p &lt; {p_threshold:.2f}</code>)을 동시에 충족한 원천 센서는 없으나, "
+                                        f"평균 상관계수 기준 최상위 원천 변수는 <strong>{top_common['label']}</strong>(평균 <code>|r| = {top_common['avg_abs_r']:.4f}</code>{top_lag_str})입니다."
+                                    )
+                                st.markdown(
+                                    f"<div style='background:#f8fafc;border:1px solid #bfdbfe;border-radius:12px;padding:0.75rem 1rem;font-size:0.84rem;color:#1e293b;line-height:1.55;'>{common_insight_html}</div>",
+                                    unsafe_allow_html=True,
+                                )
+
+                            if has_significant_factor and best_rec is not None:
+                                st.markdown("<div style='height:0.5rem;'></div>", unsafe_allow_html=True)
+                                if l_row_first is not None:
+                                    l_row = l_row_first
                                     lag_stage = l_row.get("steering_stage")
                                     has_lag_stage = pd.notna(lag_stage) and str(lag_stage).strip() not in ("", "None", "nan")
                                     lag_gbi = l_row.get("gbi_score")
@@ -3164,19 +3307,31 @@ with tab6:
                                         if has_curr_stage
                                         else "입니다."
                                     )
+                                    top_common_item = common_micro_summary[0] if common_micro_summary else None
+                                    common_trace_part = (
+                                        f"공통 핵심 원천 센서: <strong>{top_common_item['label']}</strong>"
+                                        f"(영향 <code>{top_common_item['affected_count']}/{top_common_item['total_sig']}</code>, 평균 <code>|r| = {top_common_item['avg_abs_r']:.4f}</code>)"
+                                        + (
+                                            f" · 최상위 인자 기준 최대 상관 변수: <strong>{top_micro_name}</strong>(<code>r = {top_micro_r:.4f}</code>)"
+                                            if top_micro_name and top_micro_name != top_common_item["label"]
+                                            else ""
+                                        )
+                                        if top_common_item is not None
+                                        else f"최대 상관 원천 변수: <strong>{top_micro_name}</strong>, <code>r = {top_micro_r:.4f}</code>"
+                                    )
                                     st.markdown(
                                         f"""
                                         <div class="sf-insight-card">
                                             <strong>💡 엔지니어링 인사이트 (7주 시차 리드타임 &amp; 4.2 조향 이력 대조 분석)</strong><br/>
-                                            현재 <strong>{selected_week}주차</strong> 수확량 스윙의 1단계 핵심 병목 인자는
-                                            <strong>[ {top_factor_name} ]</strong> (<code>r = {top_r:.4f}</code>)로 진단되었습니다.<br/>
-                                            이를 2단계 원천 센서 추적(최대 상관 원천 변수: <strong>{top_micro_name}</strong>, <code>r = {top_micro_r:.4f}</code>) 및
-                                            작물의 생리적 발달 시차인 7주 전(<strong>{lag_week}주차</strong>) 데이터로 연결한 결과,
+                                            현재 <strong>{selected_week}주차</strong> 수확량 스윙의 1단계 유의미 인자는 총 <strong>{len(sig_candidates)}개</strong>이며,
+                                            최상위 병목 인자는 <strong>[ {top_factor_name} ]</strong> (<code>r = {top_r:.4f}</code>)로 진단되었습니다.<br/>
+                                            이를 2단계 원천 센서 추적({common_trace_part} /
+                                            작물의 생리적 발달 시차인 7주 전(<strong>{lag_week}주차</strong>)) 데이터로 연결한 결과,
                                             7주 전 일일 광량(<code>dli_daily</code>)은 <code>{l_row['dli_daily']:.2f}</code>,
                                             평균온도(<code>t_mean</code>)는 <code>{l_row['t_mean']:.2f}</code>(당해주차 일일 광량 <code>{current_dli:.2f}</code>)로 나타났습니다.<br/>
                                             또한 {steer_trace_note}{curr_steer_note}
-                                            즉, <strong>7주 전({lag_week}주차)의 광·온도 환경 제어 편차와 당시 조향 밸런스</strong>가 누적되어
-                                            현재 <strong>{selected_week}주차</strong>의 <strong>{top_factor_name}</strong> 생리적 부하 및 수확량 스윙을 유발한
+                                            즉, <strong>7주 전({lag_week}주차)의 공통 원천 환경 편차와 당시 조향 밸런스</strong>가 누적되어
+                                            현재 <strong>{selected_week}주차</strong>의 <strong>{top_factor_name}</strong> 등 생리적 부하 및 수확량 스윙을 유발한
                                             <strong>근본 원인(Root Cause)</strong>으로 작용했습니다.
                                         </div>
                                         """,
