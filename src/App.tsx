@@ -206,7 +206,7 @@ export default function App() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'smartfarm_yield_swing_updated.csv';
+    a.download = 'yield_swing_export.csv';
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -308,8 +308,8 @@ export default function App() {
       'x1_cum_dli_8w',
       'gdd_8w',
       'fli',
-      'cum_p_n_8w',
-      'tr_ratio',
+      'cum_pn_8w',
+      'tr_index',
       'w_avg',
     ] as const;
 
@@ -909,10 +909,10 @@ export default function App() {
                               { key: 'week_no', derived: false },
                               { key: 'dli_daily', derived: false },
                               { key: 't_mean', derived: false },
-                              { key: 'cum_p_n_8w', derived: true },
+                              { key: 'cum_pn_8w', derived: true },
                               { key: 'lagged_dli_7w', derived: true },
                               { key: 'w_avg', derived: true },
-                              { key: 'tr_ratio', derived: true },
+                              { key: 'tr_index', derived: true },
                               { key: 'y_actual', derived: false },
                               { key: 'swing_index', derived: true },
                             ].map((col) => (
@@ -935,7 +935,7 @@ export default function App() {
                               <td className="px-3 py-2">{r.dli_daily}</td>
                               <td className="px-3 py-2">{r.t_mean}</td>
                               <td className="px-3 py-2 bg-[#eff6ff] text-[#1d4ed8] font-semibold">
-                                {r.cum_p_n_8w}
+                                {r.cum_pn_8w}
                               </td>
                               <td className="px-3 py-2 bg-[#eff6ff] text-[#1d4ed8] font-semibold">
                                 {r.lagged_dli_7w}
@@ -944,7 +944,7 @@ export default function App() {
                                 {r.w_avg}
                               </td>
                               <td className="px-3 py-2 bg-[#eff6ff] text-[#1d4ed8] font-semibold">
-                                {r.tr_ratio}
+                                {r.tr_index}
                               </td>
                               <td className="px-3 py-2">{r.y_actual}</td>
                               <td className="px-3 py-2 bg-[#eff6ff] text-[#1d4ed8] font-bold">
@@ -1015,10 +1015,10 @@ export default function App() {
                           { key: 'dli_daily', derived: false },
                           { key: 't_mean', derived: false },
                           { key: 'vpd_mean', derived: false },
-                          { key: 'cum_p_n_8w', derived: true },
+                          { key: 'cum_pn_8w', derived: true },
                           { key: 'fruit_load', derived: false },
                           { key: 'fli', derived: true },
-                          { key: 'tr_ratio', derived: true },
+                          { key: 'tr_index', derived: true },
                           { key: 'gdd_8w', derived: true },
                           { key: 'w_avg', derived: true },
                           { key: 'y_actual', derived: false },
@@ -1048,10 +1048,10 @@ export default function App() {
                             <td className="px-3 py-2">{r.dli_daily}</td>
                             <td className="px-3 py-2">{r.t_mean}</td>
                             <td className="px-3 py-2">{r.vpd_mean}</td>
-                            <td className="px-3 py-2 bg-[#eff6ff] text-[#1d4ed8] font-semibold">{r.cum_p_n_8w}</td>
+                            <td className="px-3 py-2 bg-[#eff6ff] text-[#1d4ed8] font-semibold">{r.cum_pn_8w}</td>
                             <td className="px-3 py-2">{r.fruit_load}</td>
                             <td className="px-3 py-2 bg-[#eff6ff] text-[#1d4ed8] font-semibold">{r.fli}</td>
-                            <td className="px-3 py-2 bg-[#eff6ff] text-[#1d4ed8] font-semibold">{r.tr_ratio}</td>
+                            <td className="px-3 py-2 bg-[#eff6ff] text-[#1d4ed8] font-semibold">{r.tr_index}</td>
                             <td className="px-3 py-2 bg-[#eff6ff] text-[#1d4ed8] font-semibold">{r.gdd_8w}</td>
                             <td className="px-3 py-2 bg-[#eff6ff] text-[#1d4ed8] font-semibold">{r.w_avg}</td>
                             <td className="px-3 py-2 font-semibold">{r.y_actual}</td>
@@ -1597,8 +1597,8 @@ export default function App() {
                               <td className="px-3 py-2 font-bold text-[#b91c1c]">
                                 {r.swing_index !== null ? `${r.swing_index.toFixed(2)}%` : '-'}
                               </td>
-                              <td className="px-3 py-2">{r.cum_p_n_8w}</td>
-                              <td className="px-3 py-2">{r.tr_ratio}</td>
+                              <td className="px-3 py-2">{r.cum_pn_8w}</td>
+                              <td className="px-3 py-2">{r.tr_index}</td>
                             </tr>
                           ))}
                         </tbody>
@@ -2902,6 +2902,75 @@ export default function App() {
                               ))}
                             </div>
                           </div>
+                        </div>
+
+                        <div className="flex justify-end pt-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const payload = {
+                                schema_version: '4.8.1',
+                                source_app: 'swing_analyzer_ml',
+                                generated_at: new Date().toISOString(),
+                                zone_id: mlZone,
+                                base_week: currentMlBaseWeek,
+                                rep_model: repModelName,
+                                bias_factor: Number(mlBiasFactor.toFixed(2)),
+                                features_used: [
+                                  'ma_3week',
+                                  'dli_daily',
+                                  't_mean',
+                                  'vpd_mean',
+                                  'fruit_load',
+                                  'cum_pn_8w',
+                                  'tr_index',
+                                  'lagged_dli_7w',
+                                  'lagged_temp_7w',
+                                ],
+                                metrics: {
+                                  train_mae: Number(repRes.mae.toFixed(4)),
+                                  train_rmse: Number(repRes.rmse.toFixed(4)),
+                                  val_mae: repRes.valMae !== null ? Number(repRes.valMae.toFixed(4)) : null,
+                                  val_rmse: repRes.valRmse !== null ? Number(repRes.valRmse.toFixed(4)) : null,
+                                  val_window: mlForecast.valWeeksLabel,
+                                },
+                                season_summary: {
+                                  cum_actual: Number(mlForecast.cumActual.toFixed(3)),
+                                  cum_future_pred: Number(repRes.cumFuture.toFixed(3)),
+                                  total_season_pred: Number(repRes.totalSeasonPred.toFixed(3)),
+                                  y_target_season: Number(mlForecast.seasonTargetSum.toFixed(3)),
+                                  achievement_rate_pct: Number(repRes.achievementRate.toFixed(2)),
+                                },
+                                short_term_forecast: shortTermPoints.map((pt) => ({
+                                  week_no: pt.weekNo,
+                                  ma_3week: Number(pt.ma3WeekRef.toFixed(3)),
+                                  y_pred: Number(pt.yPred.toFixed(3)),
+                                  swing_index: Number(pt.swingIndexPred.toFixed(2)),
+                                  swing_level: pt.swingLevel,
+                                })),
+                                season_forecast: repRes.seasonFuturePoints.map((pt) => ({
+                                  week_no: pt.weekNo,
+                                  ma_3week: Number(pt.ma3WeekRef.toFixed(3)),
+                                  y_pred: Number(pt.yPred.toFixed(3)),
+                                  swing_index: Number(pt.swingIndexPred.toFixed(2)),
+                                  swing_level: pt.swingLevel,
+                                })),
+                              };
+                              const blob = new Blob([JSON.stringify(payload, null, 2)], {
+                                type: 'application/json;charset=utf-8;',
+                              });
+                              const url = URL.createObjectURL(blob);
+                              const a = document.createElement('a');
+                              a.href = url;
+                              a.download = 'ml_pred.json';
+                              a.click();
+                              URL.revokeObjectURL(url);
+                            }}
+                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-bold bg-[#eff6ff] hover:bg-[#dbeafe] text-[#1d4ed8] border border-[#bfdbfe] transition-colors"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            타 앱 연계용 예측 결과 JSON 다운로드 (ml_pred.json)
+                          </button>
                         </div>
                       </div>
                     );

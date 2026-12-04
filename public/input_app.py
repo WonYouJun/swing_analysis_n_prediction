@@ -1,6 +1,8 @@
+import json
 import math
 import os
 import sqlite3
+from datetime import datetime
 import numpy as np
 import pandas as pd
 import streamlit as st
@@ -487,13 +489,45 @@ possible_paths = [
     os.path.join(os.getcwd(), "cold_start_standards.csv"),
 ]
 
+MASTER_COL_ALIASES = {
+    "cum_p_n_8w": "cum_pn_8w",
+    "st_cum_p_n_8w": "st_cum_pn_8w",
+    "cum_p_n_daily": "cum_pn_daily",
+    "st_cum_p_n_daily": "st_cum_pn_daily",
+    "tr_ratio": "tr_index",
+    "st_tr_ratio": "st_tr_index",
+    "t_avg": "t_mean",
+    "temp_mean": "t_mean",
+    "st_t_avg": "st_t_mean",
+    "st_temp_mean": "st_t_mean",
+    "fruit_weight_avg": "w_avg",
+    "avg_fruit_weight": "w_avg",
+    "st_fruit_weight_avg": "st_w_avg",
+    "st_avg_fruit_weight": "st_w_avg",
+}
+
+def normalize_master_columns(df: pd.DataFrame) -> pd.DataFrame:
+    """레거시 변수코드를 텍사스 실리 토마토 보고서 4.1~4.8 마스터 코드로 자동 정규화"""
+    if df is None or df.empty:
+        return df
+    df = df.copy()
+    df.columns = [str(c).strip().replace("\ufeff", "") for c in df.columns]
+    for old_col, new_col in MASTER_COL_ALIASES.items():
+        if old_col in df.columns:
+            if new_col in df.columns:
+                df[new_col] = df[new_col].combine_first(df[old_col])
+                df = df.drop(columns=[old_col])
+            else:
+                df = df.rename(columns={old_col: new_col})
+    return df
+
 @st.cache_data
 def load_benchmark_data():
     for path in possible_paths:
         if os.path.exists(path):
             try:
                 df = pd.read_csv(path, encoding="utf-8-sig")
-                df.columns = [str(c).strip().replace("\ufeff", "") for c in df.columns]
+                df = normalize_master_columns(df)
                 return df, path
             except Exception:
                 continue
@@ -507,9 +541,9 @@ def init_db():
         conn = sqlite3.connect(DB_NAME)
         empty_df = pd.DataFrame(columns=[
             "zone_id", "week_no", "dli_daily", "t_mean", "t_day", "t_night",
-            "vpd_mean", "vpd_max", "rtr", "rh_mean", "dew_point", "cum_p_n_8w",
+            "vpd_mean", "vpd_max", "rtr", "rh_mean", "dew_point", "cum_pn_8w",
             "fruit_load", "t_leaf", "cwsi", "stem_diameter", "stem_shrinkage",
-            "vwc", "drainage_rate", "fli", "tr_ratio", "gdd_8w", "lagged_dli_7w",
+            "vwc", "drainage_rate", "fli", "tr_index", "gdd_8w", "lagged_dli_7w",
             "lagged_temp_7w", "w_avg", "y_actual", "y_target", "yield_swing_delta",
             "ma_3week", "swing_index", "grade_distribution", "brix_variance"
         ])
@@ -517,17 +551,18 @@ def init_db():
         conn.close()
 
 def calculate_derived_variables(df):
+    df = normalize_master_columns(df)
     df = df.sort_values(by=["zone_id", "week_no"]).reset_index(drop=True)
     df["x1_cum_dli_8w"] = df.groupby("zone_id")["dli_daily"].transform(lambda x: x.rolling(window=8, min_periods=1).sum())
     df["gdd_8w"] = df.groupby("zone_id")["t_mean"].transform(lambda x: x.rolling(window=8, min_periods=1).sum())
     df["temp_pn"] = (df["dli_daily"] * 0.85) - (df["vpd_mean"] * 1.2)
-    df["cum_p_n_8w"] = df.groupby("zone_id")["temp_pn"].transform(lambda x: x.rolling(window=8, min_periods=1).sum() * 10 + 500).clip(lower=300, upper=1200)
+    df["cum_pn_8w"] = df.groupby("zone_id")["temp_pn"].transform(lambda x: x.rolling(window=8, min_periods=1).sum() * 10 + 500).clip(lower=300, upper=1200)
     df = df.drop(columns=["temp_pn"])
     df["lagged_dli_7w"] = df.groupby("zone_id")["dli_daily"].shift(7).fillna(df["dli_daily"].iloc[0])
     df["lagged_temp_7w"] = df.groupby("zone_id")["t_mean"].shift(7).fillna(df["t_mean"].iloc[0])
     df["fli"] = (df["fruit_load"] / (df["dli_daily"] + 1)) * 10
-    df["tr_ratio"] = 3.5 - 0.02 * df["fruit_load"] + 0.001 * df["cum_p_n_8w"]
-    df["w_avg"] = (df["cum_p_n_8w"] / df["fruit_load"].replace(0, 1)).clip(lower=110, upper=180) * 12
+    df["tr_index"] = 3.5 - 0.02 * df["fruit_load"] + 0.001 * df["cum_pn_8w"]
+    df["w_avg"] = (df["cum_pn_8w"] / df["fruit_load"].replace(0, 1)).clip(lower=110, upper=180) * 12
     df["yield_swing_delta"] = df["y_actual"] - df["y_target"]
     df["ma_3week"] = df.groupby("zone_id")["y_actual"].transform(lambda x: x.shift(1).rolling(window=3, min_periods=1).mean())
     df["swing_index"] = ((df["y_actual"] - df["ma_3week"]) / df["ma_3week"].replace(0, 1)) * 100
@@ -543,20 +578,20 @@ FACTOR_LABELS = {
     "t_leaf": "작물 엽온", "cwsi": "수분 스트레스 지수", "stem_diameter": "줄기 직경",
     "stem_shrinkage": "줄기 수축량", "vwc": "슬래브 수분함량", "drainage_rate": "배액율",
     "x1_cum_dli_8w": "누적 광량 8주", "gdd_8w": "적산 온도 8주", "fli": "과일 부하 및 체력 지수",
-    "cum_p_n_8w": "순광합성량 8주 적산", "lagged_dli_7w": "7주 시차 광량", "lagged_temp_7w": "7주 시차 온도",
-    "tr_ratio": "T/R율 균형 지수", "w_avg": "평균 단과중", "y_actual": "실제 주간 수확량",
+    "cum_pn_8w": "순광합성량 8주 적산", "lagged_dli_7w": "7주 시차 광량", "lagged_temp_7w": "7주 시차 온도",
+    "tr_index": "T/R 균형 지수", "w_avg": "평균 단과중", "y_actual": "실제 주간 수확량",
     "y_target": "목표 주간 수확량", "yield_swing_delta": "수확량 편차", "ma_3week": "3주 이동평균 수확량",
     "swing_index": "수확량 스윙 지수", "grade_distribution": "상품과 분포율", "brix_variance": "당도 편차",
     "st_dli_daily": "[기준] 일일 누적 광량", "st_t_mean": "[기준] 24시간 평균온도",
     "st_t_day": "[기준] 주간 온도", "st_t_night": "[기준] 야간 온도",
     "st_vpd_mean": "[기준] 평균 증기압차", "st_vpd_max": "[기준] 최고 증기압차",
     "st_rtr": "[기준] 광-온 비", "st_rh_mean": "[기준] 평균 상대습도",
-    "st_dew_point": "[기준] 이슬점 온도", "st_cum_p_n_8w": "[기준] 순광합성량 8주 적산",
+    "st_dew_point": "[기준] 이슬점 온도", "st_cum_pn_8w": "[기준] 순광합성량 8주 적산",
     "st_fruit_load": "[기준] 과일 부하량", "st_t_leaf": "[기준] 작물 엽온",
     "st_cwsi": "[기준] 수분 스트레스 지수", "st_stem_diameter": "[기준] 줄기 직경",
     "st_stem_shrinkage": "[기준] 줄기 수축량", "st_vwc": "[기준] 슬래브 수분함량",
     "st_drainage_rate": "[기준] 배액율", "st_fli": "[기준] 과일 부하 및 체력 지수",
-    "st_tr_ratio": "[기준] T/R율 균형 지수", "st_gdd_8w": "[기준] 적산 온도 8주",
+    "st_tr_index": "[기준] T/R 균형 지수", "st_gdd_8w": "[기준] 적산 온도 8주",
     "st_lagged_dli_7w": "[기준] 7주 시차 광량", "st_lagged_temp_7w": "[기준] 7주 시차 온도",
     "st_w_avg": "[기준] 평균 단과중", "st_y_actual": "[기준] 실제 주간 수확량",
     "st_y_target": "[기준] 목표 주간 수확량", "st_yield_swing_delta": "[기준] 수확량 편차",
@@ -565,8 +600,8 @@ FACTOR_LABELS = {
 }
 
 DERIVED_COL_KEYS = [
-    "x1_cum_dli_8w", "gdd_8w", "cum_p_n_8w", "lagged_dli_7w",
-    "lagged_temp_7w", "fli", "tr_ratio", "w_avg", "yield_swing_delta",
+    "x1_cum_dli_8w", "gdd_8w", "cum_pn_8w", "lagged_dli_7w",
+    "lagged_temp_7w", "fli", "tr_index", "w_avg", "yield_swing_delta",
     "ma_3week", "swing_index", "grade_distribution", "brix_variance"
 ]
 
@@ -595,6 +630,10 @@ def load_db_snapshot():
         conn = sqlite3.connect(DB_NAME)
         try:
             df = pd.read_sql("SELECT * FROM yield_swing_data", conn)
+            orig_cols = list(df.columns)
+            df = normalize_master_columns(df)
+            if list(df.columns) != orig_cols:
+                df.to_sql("yield_swing_data", conn, index=False, if_exists="replace")
         finally:
             conn.close()
         return df
@@ -856,6 +895,7 @@ with tab1:
         if submitted:
             conn = sqlite3.connect(DB_NAME)
             df_existing = pd.read_sql("SELECT * FROM yield_swing_data", conn)
+            df_existing = normalize_master_columns(df_existing)
             conn.close()
 
             new_data = {
@@ -866,7 +906,7 @@ with tab1:
                 "fruit_load": fruit_load, "t_leaf": t_leaf, "cwsi": cwsi,
                 "stem_diameter": stem_diameter, "stem_shrinkage": stem_shrinkage,
                 "vwc": vwc, "drainage_rate": drainage_rate, "y_actual": y_actual,
-                "y_target": y_target, "cum_p_n_8w": 0, "tr_ratio": 0, "gdd_8w": 0,
+                "y_target": y_target, "cum_pn_8w": 0, "tr_index": 0, "gdd_8w": 0,
                 "lagged_dli_7w": 0, "lagged_temp_7w": 0, "w_avg": 0,
                 "yield_swing_delta": 0, "ma_3week": 0, "swing_index": 0,
                 "grade_distribution": 0, "brix_variance": 0, "fli": 0
@@ -948,13 +988,13 @@ with tab2:
                         unsafe_allow_html=True,
                     )
                     key_derived_cols = [
-                        "zone_id", "week_no", "dli_daily", "t_mean", "cum_p_n_8w",
-                        "lagged_dli_7w", "w_avg", "tr_ratio", "y_actual", "swing_index"
+                        "zone_id", "week_no", "dli_daily", "t_mean", "cum_pn_8w",
+                        "lagged_dli_7w", "w_avg", "tr_index", "y_actual", "swing_index"
                     ]
                     df_summary = df_processed[key_derived_cols].rename(columns=FACTOR_LABELS)
                     styled_summary = style_derived_columns(
                         df_summary,
-                        ["cum_p_n_8w", "lagged_dli_7w", "w_avg", "tr_ratio", "swing_index"],
+                        ["cum_pn_8w", "lagged_dli_7w", "w_avg", "tr_index", "swing_index"],
                     )
                     st.dataframe(styled_summary, use_container_width=True, height=320)
             except Exception as e:
@@ -979,6 +1019,7 @@ with tab3:
             df_db = pd.read_sql("SELECT * FROM yield_swing_data", conn)
             conn.close()
 
+            df_db = normalize_master_columns(df_db)
             max_week = int(df_db["week_no"].max()) if not df_db.empty else 0
             st.info(f"✅ **[DB 연동 완료]** 총 {len(df_db):,}행의 4.8.1절 자동 연산 결과가 반영되어 있습니다. (수집 범위: 1 ~ {max_week}주차)")
             st.markdown(
@@ -997,11 +1038,11 @@ with tab3:
             st.dataframe(styled_db, use_container_width=True, height=450)
 
             st.markdown("<div style='height:0.5rem;'></div>", unsafe_allow_html=True)
-            csv = df_db.to_csv(index=False).encode("utf-8")
+            csv = df_db.to_csv(index=False).encode("utf-8-sig")
             st.download_button(
-                label="📥 현재 DB 데이터를 CSV로 다운로드",
+                label="📥 현재 DB 데이터를 표준 CSV로 다운로드 (yield_swing_export.csv)",
                 data=csv,
-                file_name="smartfarm_yield_swing_updated.csv",
+                file_name="yield_swing_export.csv",
                 mime="text/csv"
             )
         else:
@@ -1026,6 +1067,7 @@ with tab4:
             df_chart = pd.read_sql("SELECT * FROM yield_swing_data", conn)
             conn.close()
 
+            df_chart = normalize_master_columns(df_chart)
             if df_chart.empty:
                 st.info("DB에 시각화할 데이터가 없습니다.")
             else:
@@ -1441,6 +1483,7 @@ with tab5:
             df_analysis = pd.read_sql("SELECT * FROM yield_swing_data", conn)
             conn.close()
 
+            df_analysis = normalize_master_columns(df_analysis)
             if df_analysis.empty:
                 st.warning("⚠️ DB에 저장된 데이터가 없습니다.")
             else:
@@ -1455,7 +1498,7 @@ with tab5:
 
                 if len(swing_alert_df) > 0:
                     st.dataframe(
-                        swing_alert_df[["zone_id", "week_no", "y_actual", "ma_3week", "swing_index", "cum_p_n_8w", "tr_ratio"]].rename(columns=FACTOR_LABELS),
+                        swing_alert_df[["zone_id", "week_no", "y_actual", "ma_3week", "swing_index", "cum_pn_8w", "tr_index"]].rename(columns=FACTOR_LABELS),
                         use_container_width=True,
                         height=220
                     )
@@ -1547,7 +1590,7 @@ with tab5:
                             zone_df = df_analysis[df_analysis["zone_id"] == selected_zone].sort_values("week_no")
 
                             st.markdown("---")
-                            macro_vars = ["x1_cum_dli_8w", "gdd_8w", "fli", "cum_p_n_8w", "tr_ratio", "w_avg"]
+                            macro_vars = ["x1_cum_dli_8w", "gdd_8w", "fli", "cum_pn_8w", "tr_index", "w_avg"]
                             macro_records = []
                             for var_key in macro_vars:
                                 r_val, p_val, n_valid = calc_pearson_stats(zone_df[var_key], zone_df["swing_index"])
@@ -1685,6 +1728,7 @@ with tab6:
             df_ml_all = pd.read_sql("SELECT * FROM yield_swing_data", conn)
             conn.close()
 
+            df_ml_all = normalize_master_columns(df_ml_all)
             if df_ml_all.empty:
                 st.warning("⚠️ DB에 저장된 데이터가 없습니다. 데이터를 먼저 업로드해 주세요.")
             else:
@@ -1783,8 +1827,8 @@ with tab6:
                         "t_mean",
                         "vpd_mean",
                         "fruit_load",
-                        "cum_p_n_8w",
-                        "tr_ratio",
+                        "cum_pn_8w",
+                        "tr_index",
                         "lagged_dli_7w",
                         "lagged_temp_7w",
                     ]
@@ -1931,8 +1975,8 @@ with tab6:
                             "t_mean": step_env["t_mean"],
                             "vpd_mean": step_env["vpd_mean"],
                             "fruit_load": step_env["fruit_load"],
-                            "cum_p_n_8w": step_cum_pn,
-                            "tr_ratio": step_tr,
+                            "cum_pn_8w": step_cum_pn,
+                            "tr_index": step_tr,
                             "lagged_dli_7w": step_lag_dli,
                             "lagged_temp_7w": step_lag_temp,
                         })
@@ -2017,8 +2061,8 @@ with tab6:
                                     float(v_row["t_mean"]),
                                     float(v_row["vpd_mean"]),
                                     float(v_row["fruit_load"]),
-                                    float(v_row["cum_p_n_8w"]),
-                                    float(v_row["tr_ratio"]),
+                                    float(v_row["cum_pn_8w"]),
+                                    float(v_row["tr_index"]),
                                     float(v_row["lagged_dli_7w"]),
                                     float(v_row["lagged_temp_7w"]),
                                 ]], dtype=float)
@@ -2047,8 +2091,8 @@ with tab6:
                                 f_step["t_mean"],
                                 f_step["vpd_mean"],
                                 f_step["fruit_load"],
-                                f_step["cum_p_n_8w"],
-                                f_step["tr_ratio"],
+                                f_step["cum_pn_8w"],
+                                f_step["tr_index"],
                                 f_step["lagged_dli_7w"],
                                 f_step["lagged_temp_7w"],
                             ]], dtype=float)
@@ -2650,5 +2694,58 @@ with tab6:
                             st.plotly_chart(fig_imp, use_container_width=True)
                         else:
                             st.bar_chart(imp_df.set_index("주요 변수")["중요도"])
+
+                    ml_pred_payload = {
+                        "schema_version": "4.8.1",
+                        "source_app": "swing_analyzer_ml",
+                        "generated_at": datetime.now().isoformat(timespec="seconds"),
+                        "zone_id": ml_zone,
+                        "base_week": int(base_week),
+                        "rep_model": rep_model_name,
+                        "bias_factor": round(float(bias_factor), 2),
+                        "features_used": feature_cols,
+                        "metrics": {
+                            "train_mae": round(float(rep_res["mae"]), 4),
+                            "train_rmse": round(float(rep_res["rmse"]), 4),
+                            "val_mae": round(float(rep_res["val_mae"]), 4) if rep_res["val_mae"] is not None else None,
+                            "val_rmse": round(float(rep_res["val_rmse"]), 4) if rep_res["val_rmse"] is not None else None,
+                            "val_window": val_weeks_label,
+                        },
+                        "season_summary": {
+                            "cum_actual": round(float(cum_actual), 3),
+                            "cum_future_pred": round(float(rep_res["cum_future"]), 3),
+                            "total_season_pred": round(float(rep_res["total_pred"]), 3),
+                            "y_target_season": round(float(season_target_sum), 3),
+                            "achievement_rate_pct": round(float(rep_res["achievement_rate"]), 2),
+                        },
+                        "short_term_forecast": [
+                            {
+                                "week_no": int(sr["week_no"]),
+                                "ma_3week": round(float(sr["ma_3week_ref"]), 3),
+                                "y_pred": round(float(sr["y_pred"]), 3),
+                                "swing_index": round(float(sr["swing_index_pred"]), 2),
+                                "swing_level": str(sr["swing_level"]),
+                            }
+                            for _, sr in short_term_df.iterrows()
+                        ],
+                        "season_forecast": [
+                            {
+                                "week_no": int(fr["week_no"]),
+                                "ma_3week": round(float(fr["ma_3week_ref"]), 3),
+                                "y_pred": round(float(fr["y_pred"]), 3),
+                                "swing_index": round(float(fr["swing_index_pred"]), 2),
+                                "swing_level": str(fr["swing_level"]),
+                            }
+                            for _, fr in rep_season_df.iterrows()
+                        ],
+                    }
+                    st.download_button(
+                        label="📤 타 앱 연계용 예측 결과 JSON 다운로드 (ml_pred.json)",
+                        data=json.dumps(ml_pred_payload, ensure_ascii=False, indent=2).encode("utf-8"),
+                        file_name="ml_pred.json",
+                        mime="application/json",
+                        key="tab6_download_ml_pred_json",
+                    )
+
 
 

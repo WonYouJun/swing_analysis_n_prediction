@@ -10,7 +10,7 @@ export interface SmartFarmRow {
   rtr: number;
   rh_mean: number;
   dew_point: number;
-  cum_p_n_8w: number;
+  cum_pn_8w: number;
   fruit_load: number;
   t_leaf: number;
   cwsi: number;
@@ -19,7 +19,7 @@ export interface SmartFarmRow {
   vwc: number;
   drainage_rate: number;
   fli: number;
-  tr_ratio: number;
+  tr_index: number;
   gdd_8w: number;
   lagged_dli_7w: number;
   lagged_temp_7w: number;
@@ -56,10 +56,10 @@ export const FACTOR_LABELS: Record<string, string> = {
   x1_cum_dli_8w: '누적 광량 8주',
   gdd_8w: '적산 온도 8주',
   fli: '과일 부하 및 체력 지수',
-  cum_p_n_8w: '순광합성량 8주 적산',
+  cum_pn_8w: '순광합성량 8주 적산',
   lagged_dli_7w: '7주 시차 광량',
   lagged_temp_7w: '7주 시차 온도',
-  tr_ratio: 'T/R율 균형 지수',
+  tr_index: 'T/R 균형 지수',
   w_avg: '평균 단과중',
   y_actual: '실제 주간 수확량',
   y_target: '목표 주간 수확량',
@@ -85,7 +85,7 @@ export const NUMERIC_CHART_KEYS: string[] = [
   'rtr',
   'rh_mean',
   'dew_point',
-  'cum_p_n_8w',
+  'cum_pn_8w',
   'fruit_load',
   't_leaf',
   'cwsi',
@@ -94,7 +94,7 @@ export const NUMERIC_CHART_KEYS: string[] = [
   'vwc',
   'drainage_rate',
   'fli',
-  'tr_ratio',
+  'tr_index',
   'gdd_8w',
   'x1_cum_dli_8w',
   'lagged_dli_7w',
@@ -130,7 +130,7 @@ export function calculateDerivedVariables(rows: Partial<SmartFarmRow>[]): SmartF
       rtr: r.rtr !== undefined ? Number(r.rtr) : (dli * 10) / Math.max(tMean, 1),
       rh_mean: rhMean,
       dew_point: r.dew_point !== undefined ? Number(r.dew_point) : tMean - (100 - rhMean) / 5,
-      cum_p_n_8w: 0,
+      cum_pn_8w: 0,
       fruit_load: Number(r.fruit_load ?? 70),
       t_leaf: Number(r.t_leaf ?? tMean - 1),
       cwsi: Number(r.cwsi ?? 0.2),
@@ -139,7 +139,7 @@ export function calculateDerivedVariables(rows: Partial<SmartFarmRow>[]): SmartF
       vwc: Number(r.vwc ?? 60),
       drainage_rate: Number(r.drainage_rate ?? 30),
       fli: 0,
-      tr_ratio: 0,
+      tr_index: 0,
       gdd_8w: 0,
       lagged_dli_7w: 0,
       lagged_temp_7w: 0,
@@ -190,14 +190,14 @@ export function calculateDerivedVariables(rows: Partial<SmartFarmRow>[]): SmartF
 
       row.x1_cum_dli_8w = Number(sumDli8.toFixed(2));
       row.gdd_8w = Number(sumTemp8.toFixed(2));
-      row.cum_p_n_8w = Number(clip(sumPn8 * 10 + 500, 300, 1200).toFixed(2));
+      row.cum_pn_8w = Number(clip(sumPn8 * 10 + 500, 300, 1200).toFixed(2));
 
       row.lagged_dli_7w = i >= 7 ? zoneRows[i - 7].dli_daily : firstDli;
       row.lagged_temp_7w = i >= 7 ? zoneRows[i - 7].t_mean : firstTemp;
 
       row.fli = Number(((row.fruit_load / (row.dli_daily + 1)) * 10).toFixed(2));
-      row.tr_ratio = Number((3.5 - 0.02 * row.fruit_load + 0.001 * row.cum_p_n_8w).toFixed(3));
-      row.w_avg = Number((clip(row.cum_p_n_8w / (row.fruit_load === 0 ? 1 : row.fruit_load), 110, 180) * 12).toFixed(1));
+      row.tr_index = Number((3.5 - 0.02 * row.fruit_load + 0.001 * row.cum_pn_8w).toFixed(3));
+      row.w_avg = Number((clip(row.cum_pn_8w / (row.fruit_load === 0 ? 1 : row.fruit_load), 110, 180) * 12).toFixed(1));
       row.yield_swing_delta = Number((row.y_actual - row.y_target).toFixed(3));
 
       if (i >= 1) {
@@ -258,7 +258,7 @@ export function getBenchmarkValue(_zoneId: string, weekNo: number, metricKey: st
       return Number((76.0 - 6.0 * ((seasonal + 1) / 2)).toFixed(1));
     case 'dew_point':
       return Number((13.6 + 2.0 * ((seasonal + 1) / 2)).toFixed(2));
-    case 'cum_p_n_8w':
+    case 'cum_pn_8w':
       return Number((635 + 140 * ((seasonal + 1) / 2)).toFixed(1));
     case 'fruit_load':
       return Number((66 + 16 * ((seasonal + 1) / 2)).toFixed(1));
@@ -276,7 +276,7 @@ export function getBenchmarkValue(_zoneId: string, weekNo: number, metricKey: st
       return Number((33.0 - 4.0 * ((seasonal + 1) / 2)).toFixed(1));
     case 'fli':
       return Number((3.0 + 0.6 * ((seasonal + 1) / 2)).toFixed(2));
-    case 'tr_ratio':
+    case 'tr_index':
       return Number((2.9 - 0.4 * ((seasonal + 1) / 2)).toFixed(2));
     case 'gdd_8w':
       return Number((149 + 31 * ((seasonal + 1) / 2)).toFixed(1));
@@ -485,13 +485,35 @@ export function pearsonCorrelation(xs: number[], ys: number[]): number {
 /**
  * CSV 텍스트 파서 (UTF-8 BOM 제거 포함)
  */
+const CSV_COL_ALIASES: Record<string, string> = {
+  cum_p_n_8w: 'cum_pn_8w',
+  st_cum_p_n_8w: 'st_cum_pn_8w',
+  cum_p_n_daily: 'cum_pn_daily',
+  st_cum_p_n_daily: 'st_cum_pn_daily',
+  tr_ratio: 'tr_index',
+  st_tr_ratio: 'st_tr_index',
+  t_avg: 't_mean',
+  temp_mean: 't_mean',
+  st_t_avg: 'st_t_mean',
+  st_temp_mean: 'st_t_mean',
+  fruit_weight_avg: 'w_avg',
+  avg_fruit_weight: 'w_avg',
+  st_fruit_weight_avg: 'st_w_avg',
+  st_avg_fruit_weight: 'st_w_avg',
+};
+
 export function parseCsvText(csvText: string): Record<string, string | number>[] {
   const cleaned = csvText.replace(/^\uFEFF/, '').trim();
   if (!cleaned) return [];
   const lines = cleaned.split(/\r?\n/).filter((l) => l.trim().length > 0);
   if (lines.length < 2) return [];
 
-  const headers = lines[0].split(',').map((h) => h.trim().replace(/^"|"$/g, ''));
+  const headers = lines[0]
+    .split(',')
+    .map((h) => {
+      const rawH = h.trim().replace(/^"|"$/g, '');
+      return CSV_COL_ALIASES[rawH] ?? rawH;
+    });
   const rows: Record<string, string | number>[] = [];
 
   for (let i = 1; i < lines.length; i++) {
@@ -931,8 +953,8 @@ export function runMultiModelForecast(
     't_mean',
     'vpd_mean',
     'fruit_load',
-    'cum_p_n_8w',
-    'tr_ratio',
+    'cum_pn_8w',
+    'tr_index',
     'lagged_dli_7w',
     'lagged_temp_7w',
   ] as const;
@@ -943,8 +965,8 @@ export function runMultiModelForecast(
     r.t_mean,
     r.vpd_mean,
     r.fruit_load,
-    r.cum_p_n_8w,
-    r.tr_ratio,
+    r.cum_pn_8w,
+    r.tr_index,
     r.lagged_dli_7w,
     r.lagged_temp_7w,
   ]);
@@ -991,8 +1013,8 @@ export function runMultiModelForecast(
     t_mean: number;
     vpd_mean: number;
     fruit_load: number;
-    cum_p_n_8w: number;
-    tr_ratio: number;
+    cum_pn_8w: number;
+    tr_index: number;
     lagged_dli_7w: number;
     lagged_temp_7w: number;
   }
@@ -1026,8 +1048,8 @@ export function runMultiModelForecast(
       t_mean: tMeanW,
       vpd_mean: vpdW,
       fruit_load: fruitW,
-      cum_p_n_8w: cumPnW,
-      tr_ratio: trW,
+      cum_pn_8w: cumPnW,
+      tr_index: trW,
       lagged_dli_7w: lagDliW,
       lagged_temp_7w: lagTempW,
     });
@@ -1088,8 +1110,8 @@ export function runMultiModelForecast(
           vRow.t_mean,
           vRow.vpd_mean,
           vRow.fruit_load,
-          vRow.cum_p_n_8w,
-          vRow.tr_ratio,
+          vRow.cum_pn_8w,
+          vRow.tr_index,
           vRow.lagged_dli_7w,
           vRow.lagged_temp_7w,
         ]);
@@ -1113,8 +1135,8 @@ export function runMultiModelForecast(
         fStep.t_mean,
         fStep.vpd_mean,
         fStep.fruit_load,
-        fStep.cum_p_n_8w,
-        fStep.tr_ratio,
+        fStep.cum_pn_8w,
+        fStep.tr_index,
         fStep.lagged_dli_7w,
         fStep.lagged_temp_7w,
       ]);
