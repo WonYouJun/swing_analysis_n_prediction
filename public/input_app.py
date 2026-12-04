@@ -703,31 +703,32 @@ def compute_crop_steering(params: dict, calib: dict) -> dict:
     if raw_stage == "STANDBY":
         gain = 0.0
         steering_active = False
-        cn_status = "GBI 균형 구간 진입 → 조향 대기(STANDBY)"
+        cn_status = "생육 밸런스(GBI)가 균형 구간 안에 있어 조향 개입 없이 대기(STANDBY) 유지"
     elif cn_min <= cn_ratio <= cn_max and abs(gbi_score) < 0.12:
         final_stage = "STANDBY"
         gain = 0.0
         steering_active = False
-        cn_status = f"C/N율({cn_ratio:.2f}) 정상 밴드({cn_min:.2f}~{cn_max:.2f}) 복귀 & GBI 안정 → 조향 자동 종료(STANDBY)"
+        cn_status = f"광합성-질소 수지({cn_ratio:.2f})가 정상 범위({cn_min:.2f}~{cn_max:.2f})로 복귀하고 생육 밸런스도 안정되어 표준 복귀(조향 종료)"
     else:
         steering_active = True
         gain = 1.25 if raw_stage in ("GEN_2", "VEG_2") else 1.00
         if cn_ratio < cn_min:
             if raw_stage.startswith("GEN"):
                 gain *= 1.20
-                cn_status = f"C/N율({cn_ratio:.2f} < {cn_min:.2f}) 질소 과다 성향 → 생식 조향 강도 상향 (Gain {gain:.2f}x)"
+                cn_status = f"광합성-질소 수지({cn_ratio:.2f} < {cn_min:.2f})가 질소 과다 쪽이므로 생식 조향 처방 세기 강화 ({gain:.2f}배)"
             else:
                 gain *= 0.70
-                cn_status = f"C/N율({cn_ratio:.2f} < {cn_min:.2f}) 질소 여유 → 영양 조향 강도 감쇄 (Gain {gain:.2f}x)"
+                cn_status = f"광합성-질소 수지({cn_ratio:.2f} < {cn_min:.2f})가 질소 여유 상태이므로 영양 조향 처방 세기 완화 ({gain:.2f}배)"
         elif cn_ratio > cn_max:
             if raw_stage.startswith("GEN"):
                 gain *= 0.70
-                cn_status = f"C/N율({cn_ratio:.2f} > {cn_max:.2f}) 탄수화물 과다/질소 부족 → 생식 조향 강도 감쇄 (Gain {gain:.2f}x)"
+                cn_status = f"광합성-질소 수지({cn_ratio:.2f} > {cn_max:.2f})가 탄수화물 과다·질소 부족 쪽이므로 생식 조향 처방 세기 완화 ({gain:.2f}배)"
             else:
                 gain *= 1.20
-                cn_status = f"C/N율({cn_ratio:.2f} > {cn_max:.2f}) 생식 과부하 우려 → 영양 조향 강도 상향 (Gain {gain:.2f}x)"
+                cn_status = f"광합성-질소 수지({cn_ratio:.2f} > {cn_max:.2f})가 생식 과부하 우려 구간이므로 영양 조향 처방 세기 강화 ({gain:.2f}배)"
         else:
-            cn_status = f"C/N율({cn_ratio:.2f}) 정상 밴드({cn_min:.2f}~{cn_max:.2f}) 내 유지 → 표준 강도 처방 (Gain {gain:.2f}x)"
+            gain_txt = "1.0" if abs(gain - 1.0) < 1e-6 else f"{gain:.2f}"
+            cn_status = f"광합성(탄소) 대비 질소 수지({cn_ratio:.2f})가 정상 범위({cn_min:.2f}~{cn_max:.2f}) 안이므로 기본 세기({gain_txt}배)로 처방 유지"
 
     guardrail_msgs = []
     tr_min = float(gr_cfg["tr_index_min"])
@@ -738,13 +739,17 @@ def compute_crop_steering(params: dict, calib: dict) -> dict:
         if final_stage == "GEN_2":
             final_stage = "GEN_1"
         gain = min(gain, 0.60)
-        guardrail_msgs.append(f"T/R 불균형(tr_index={tr_index:.2f} < {tr_min:.2f}) → GEN_2→GEN_1 하향 및 Gain 0.60 제한")
+        guardrail_msgs.append("지상부 대비 뿌리 부담 증가 · 오후 관수 조기 차단 및 야간 드라이백 강화")
 
     if final_stage.startswith("GEN") and (cwsi_val >= cwsi_max or vwc_curr <= vwc_min):
         gain = min(gain, 0.65)
-        guardrail_msgs.append(f"수분 스트레스 주의(CWSI={cwsi_val:.2f}, VWC={vwc_curr:.1f}%) → 건조 조향 폭 제한")
+        guardrail_msgs.append(f"뿌리 수분 흡수 부담 감지(CWSI {cwsi_val:.2f}, VWC {vwc_curr:.1f}%) · 과도한 건조 조향 제한")
 
-    guardrail_text = " | ".join(guardrail_msgs) if guardrail_msgs else "정상 (인터락 미발동)"
+    guardrail_text = (
+        f"보호 작동 ({' / '.join(guardrail_msgs)})"
+        if guardrail_msgs
+        else "정상 (뿌리 흡수 여력 양호 · 관수 제한 미작동)"
+    )
 
     # [2단계] 5대 조향 레버 목표 처방값 산출
     intensity_map = {"GEN_2": 1.6, "GEN_1": 1.0, "STANDBY": 0.0, "VEG_1": -1.0, "VEG_2": -1.6}
@@ -1536,11 +1541,11 @@ with tab2:
                 st.markdown(
                     f"""
                     <div style="background:{cn_bg}; border:1px solid {cn_bd}55; border-left:4px solid {cn_bd}; border-radius:10px; padding:0.75rem 0.95rem; margin-bottom:0.55rem; font-size:0.82rem;">
-                        <strong style="color:#0f172a;">⚖️ C/N율 강도·종료 판정</strong> (<code>cn_ratio = {steer_res['cn_ratio']:.3f}</code> · 활성: <code>{steer_res['steering_active']}</code>)<br/>
+                        <strong style="color:#0f172a;">⚖️ 탄질균형(C/N) 기반 조향 강도·복귀 판정</strong> (<code>cn_ratio = {steer_res['cn_ratio']:.3f}</code> · 활성: <code>{steer_res['steering_active']}</code>)<br/>
                         <span style="color:#334155;">{steer_res['cn_status']}</span>
                     </div>
                     <div style="background:{gr_bg}; border:1px solid {gr_bd}; border-radius:10px; padding:0.75rem 0.95rem; font-size:0.82rem;">
-                        <strong style="color:#0f172a;">🛡️ T/R 안전 인터락 상태</strong> (<code>tr_index = {in_tr_idx:.3f}</code>)<br/>
+                        <strong style="color:#0f172a;">🛡️ 지상부-뿌리 균형 보호 상태</strong> (T/R율: <code>tr_index = {in_tr_idx:.3f}</code>)<br/>
                         <span style="color:#334155;">{steer_res['steering_guardrail']}</span>
                     </div>
                     """,
@@ -1886,10 +1891,10 @@ with tab5:
                                 st.caption("ℹ️ 참고: `cold_start_standards.csv` 내 구역별 기준값이 서로 달라, 토마토 공통 표준 환경(Zone_A 기준) 단일 기준선으로 통합하여 비교합니다.")
                     else:
                         if selected_col_key == "swing_index":
-                            st.markdown(f"#### 📉 **[{var_label}] 실제값(파란색) 및 스윙 임계 경계 구간 비교**")
+                            st.markdown(f"#### 📉 **[{var_label}] 실제값(파란색) 및 ±20% 스윙 경계 구간 비교**")
                             st.info(
                                 f"💡 안내: `cold_start_standards.csv`가 미검출되었거나 `{ref_col_expected}` 기준선 값이 비어 있어, "
-                                "기본 **스윙 경계 구간(안정 ±10% · 주의 ±10~20% · 위험 ±20%)**과 함께 표시합니다."
+                                "기본 **스윙 비이탈 구간(-20% ~ +20%) 및 ±20% 스윙 경계선**과 함께 표시합니다."
                             )
                         else:
                             st.markdown(f"#### 📉 **[{var_label}] 실제값(파란색) 시계열 비교**")
@@ -2004,62 +2009,40 @@ with tab5:
                             y_lower = min(-28.0, float(min(all_y_vals)) - 4.0) if all_y_vals else -28.0
                             y_upper = max(28.0, float(max(all_y_vals)) + 4.0) if all_y_vals else 28.0
 
-                            # 배경 임계 밴드 (위험 / 주의 / 안정) - 실제값 곡선 뒤쪽에 배치
-                            fig.add_hrect(y0=20.0, y1=y_upper, fillcolor="rgba(220, 38, 38, 0.07)", layer="below", line_width=0)
-                            fig.add_hrect(y0=10.0, y1=20.0, fillcolor="rgba(245, 158, 11, 0.11)", layer="below", line_width=0)
-                            fig.add_hrect(y0=-10.0, y1=10.0, fillcolor="rgba(219, 234, 254, 0.36)", layer="below", line_width=0)
-                            fig.add_hrect(y0=-20.0, y1=-10.0, fillcolor="rgba(245, 158, 11, 0.11)", layer="below", line_width=0)
-                            fig.add_hrect(y0=y_lower, y1=-20.0, fillcolor="rgba(220, 38, 38, 0.07)", layer="below", line_width=0)
+                            # 스윙 비이탈 구간 (-20% ~ +20%) 희미한 반투명 배경 영역 (opacity ~0.09)
+                            fig.add_hrect(
+                                y0=-20.0,
+                                y1=20.0,
+                                fillcolor="rgba(37, 99, 235, 0.09)",
+                                layer="below",
+                                line_width=0,
+                            )
 
                             # 0% 중심 기준선
-                            fig.add_hline(y=0.0, line_dash="solid", line_color="#94a3b8", line_width=1.2, layer="below")
+                            fig.add_hline(y=0.0, line_dash="solid", line_color="#94a3b8", line_width=1.1, layer="below")
 
-                            # 주의 임계 경계선 (±10%)
-                            fig.add_hline(
-                                y=10.0,
-                                line_dash="dash",
-                                line_color="#d97706",
-                                line_width=1.8,
-                                annotation_text="주의 임계 (+10%)",
-                                annotation_position="top right",
-                                annotation_font_size=11,
-                                annotation_font_color="#b45309",
-                                annotation_bgcolor="rgba(255, 251, 235, 0.92)",
-                            )
-                            fig.add_hline(
-                                y=-10.0,
-                                line_dash="dash",
-                                line_color="#d97706",
-                                line_width=1.8,
-                                annotation_text="주의 임계 (-10%)",
-                                annotation_position="bottom right",
-                                annotation_font_size=11,
-                                annotation_font_color="#b45309",
-                                annotation_bgcolor="rgba(255, 251, 235, 0.92)",
-                            )
-
-                            # 위험 임계 경계선 (±20%)
+                            # +20% / -20% 스윙 경계선 (점선/대시선) + 겹치지 않는 라벨
                             fig.add_hline(
                                 y=20.0,
-                                line_dash="dot",
+                                line_dash="dash",
                                 line_color="#dc2626",
-                                line_width=2.1,
-                                annotation_text="위험 임계 (+20%)",
-                                annotation_position="top left",
+                                line_width=1.9,
+                                annotation_text="+20% 스윙 경계",
+                                annotation_position="top right",
                                 annotation_font_size=11,
                                 annotation_font_color="#b91c1c",
-                                annotation_bgcolor="rgba(254, 242, 242, 0.92)",
+                                annotation_bgcolor="rgba(255, 255, 255, 0.90)",
                             )
                             fig.add_hline(
                                 y=-20.0,
-                                line_dash="dot",
+                                line_dash="dash",
                                 line_color="#dc2626",
-                                line_width=2.1,
-                                annotation_text="위험 임계 (-20%)",
-                                annotation_position="bottom left",
+                                line_width=1.9,
+                                annotation_text="-20% 스윙 경계",
+                                annotation_position="bottom right",
                                 annotation_font_size=11,
                                 annotation_font_color="#b91c1c",
-                                annotation_bgcolor="rgba(254, 242, 242, 0.92)",
+                                annotation_bgcolor="rgba(255, 255, 255, 0.90)",
                             )
 
                             fig.update_yaxes(range=[y_lower, y_upper])
@@ -2097,14 +2080,11 @@ with tab5:
                                     <span style="display:inline-flex; align-items:center; gap:0.35rem; padding:0.25rem 0.7rem; border-radius:9999px; font-size:0.75rem; font-weight:700; background:#eff6ff; color:#1d4ed8; border:1px solid #bfdbfe;">
                                         🔵 실제값 곡선 (#1D4ED8 / #2563EB)
                                     </span>
-                                    <span style="display:inline-flex; align-items:center; gap:0.35rem; padding:0.25rem 0.7rem; border-radius:9999px; font-size:0.75rem; font-weight:700; background:#f0f7ff; color:#1e40af; border:1px solid #bfdbfe;">
-                                        🟦 안정 구간 (-10% ~ +10%)
-                                    </span>
-                                    <span style="display:inline-flex; align-items:center; gap:0.35rem; padding:0.25rem 0.7rem; border-radius:9999px; font-size:0.75rem; font-weight:700; background:#fffbeb; color:#b45309; border:1px solid #fde68a;">
-                                        🟧 주의 임계 경계 (±10% 파선 · ±10~20% 밴드)
+                                    <span style="display:inline-flex; align-items:center; gap:0.35rem; padding:0.25rem 0.7rem; border-radius:9999px; font-size:0.75rem; font-weight:700; background:rgba(37, 99, 235, 0.09); color:#1e40af; border:1px solid #bfdbfe;">
+                                        🟦 스윙 비이탈 구간 (-20% ~ +20% 반투명 영역)
                                     </span>
                                     <span style="display:inline-flex; align-items:center; gap:0.35rem; padding:0.25rem 0.7rem; border-radius:9999px; font-size:0.75rem; font-weight:700; background:#fef2f2; color:#b91c1c; border:1px solid #fecaca;">
-                                        🟥 위험 임계 경계 (±20% 점선 · ±20% 초과 밴드)
+                                        🟥 +20% / -20% 스윙 경계선 (점선 · ±20% 초과 스윙 이탈)
                                     </span>
                                 </div>
                                 """,

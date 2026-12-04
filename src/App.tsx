@@ -1643,7 +1643,7 @@ export default function App() {
                             }`}
                           >
                             <div className="font-bold text-[#0f172a] mb-1">
-                              C/N율 강도·종료 판정 (<code className="font-mono-num">cn_ratio = {steerResult.cn_ratio.toFixed(3)}</code> · 활성:{' '}
+                              탄질균형(C/N) 기반 조향 강도·복귀 판정 (<code className="font-mono-num">cn_ratio = {steerResult.cn_ratio.toFixed(3)}</code> · 활성:{' '}
                               <code className="font-mono-num">{String(steerResult.steering_active)}</code>)
                             </div>
                             <p className="text-[#334155] leading-relaxed">{steerResult.cn_status}</p>
@@ -1659,7 +1659,7 @@ export default function App() {
                         }`}
                       >
                         <div className="font-bold text-[#0f172a] mb-1">
-                          T/R 안전 인터락 상태 (<code className="font-mono-num">tr_index = {steerInputs.tr_index.toFixed(3)}</code>)
+                          지상부-뿌리 균형 보호 상태 (T/R율: <code className="font-mono-num">tr_index = {steerInputs.tr_index.toFixed(3)}</code>)
                         </div>
                         <p className="text-[#334155] leading-relaxed">{steerResult.steering_guardrail}</p>
                       </div>
@@ -2171,135 +2171,77 @@ export default function App() {
                       className="w-full h-auto max-h-[380px] select-none"
                       onMouseLeave={() => setHoveredWeek(null)}
                     >
-                      {/* Swing Threshold Bands & Boundary Lines (-10~10 stable, ±10~20 caution, ±20+ danger) */}
+                      {/* Swing Non-Deviation Band (-20% ~ +20%) & ±20% Boundary Lines */}
                       {selectedMetric === 'swing_index' && (
                         <g>
-                          {/* Upper Danger (> 20%) */}
-                          {chartSeries.maxVal > 20 && (
-                            <rect
-                              x={padL}
-                              y={yPos(chartSeries.maxVal)}
-                              width={plotW}
-                              height={Math.max(0, yPos(20) - yPos(chartSeries.maxVal))}
-                              fill="#dc2626"
-                              opacity={0.07}
-                            />
-                          )}
-                          {/* Upper Caution (10% ~ 20%) */}
+                          {/* Non-deviation Band (-20% ~ +20%) */}
                           <rect
                             x={padL}
-                            y={yPos(Math.min(20, chartSeries.maxVal))}
+                            y={yPos(20)}
                             width={plotW}
-                            height={Math.max(0, yPos(10) - yPos(Math.min(20, chartSeries.maxVal)))}
-                            fill="#f59e0b"
-                            opacity={0.11}
+                            height={Math.max(0, yPos(-20) - yPos(20))}
+                            fill="#2563eb"
+                            opacity={0.09}
                           />
-                          {/* Stable Zone (-10% ~ 10%) */}
-                          <rect
-                            x={padL}
-                            y={yPos(10)}
-                            width={plotW}
-                            height={Math.max(0, yPos(-10) - yPos(10))}
-                            fill="#dbeafe"
-                            opacity={0.38}
-                          />
-                          {/* Lower Caution (-20% ~ -10%) */}
-                          <rect
-                            x={padL}
-                            y={yPos(-10)}
-                            width={plotW}
-                            height={Math.max(0, yPos(Math.max(-20, chartSeries.minVal)) - yPos(-10))}
-                            fill="#f59e0b"
-                            opacity={0.11}
-                          />
-                          {/* Lower Danger (< -20%) */}
-                          {chartSeries.minVal < -20 && (
-                            <rect
-                              x={padL}
-                              y={yPos(-20)}
-                              width={plotW}
-                              height={Math.max(0, yPos(chartSeries.minVal) - yPos(-20))}
-                              fill="#dc2626"
-                              opacity={0.07}
-                            />
-                          )}
 
-                          {/* Caution Threshold Dashed Lines (±10%) */}
-                          <line
-                            x1={padL}
-                            y1={yPos(10)}
-                            x2={svgW - padR}
-                            y2={yPos(10)}
-                            stroke="#d97706"
-                            strokeWidth={1.6}
-                            strokeDasharray="6 4"
-                          />
-                          <text
-                            x={svgW - padR - 6}
-                            y={yPos(10) - 5}
-                            textAnchor="end"
-                            fill="#b45309"
-                            fontSize="10.5"
-                            fontWeight="700"
-                          >
-                            주의 임계 (+10%)
-                          </text>
-                          <line
-                            x1={padL}
-                            y1={yPos(-10)}
-                            x2={svgW - padR}
-                            y2={yPos(-10)}
-                            stroke="#d97706"
-                            strokeWidth={1.6}
-                            strokeDasharray="6 4"
-                          />
-                          <text
-                            x={svgW - padR - 6}
-                            y={yPos(-10) + 13}
-                            textAnchor="end"
-                            fill="#b45309"
-                            fontSize="10.5"
-                            fontWeight="700"
-                          >
-                            주의 임계 (-10%)
-                          </text>
-
-                          {/* Danger Threshold Dotted Lines (±20%) */}
+                          {/* +20% Swing Boundary Line & Non-overlapping Label */}
                           <line
                             x1={padL}
                             y1={yPos(20)}
                             x2={svgW - padR}
                             y2={yPos(20)}
                             stroke="#dc2626"
-                            strokeWidth={1.9}
-                            strokeDasharray="3 3"
+                            strokeWidth={1.8}
+                            strokeDasharray="6 4"
+                          />
+                          <rect
+                            x={svgW - padR - 102}
+                            y={yPos(20) - 18}
+                            width={98}
+                            height={15}
+                            rx={3}
+                            fill="#ffffff"
+                            opacity={0.9}
                           />
                           <text
-                            x={padL + 6}
-                            y={yPos(20) - 5}
+                            x={svgW - padR - 8}
+                            y={yPos(20) - 7}
+                            textAnchor="end"
                             fill="#b91c1c"
                             fontSize="10.5"
                             fontWeight="700"
                           >
-                            위험 임계 (+20%)
+                            +20% 스윙 경계
                           </text>
+
+                          {/* -20% Swing Boundary Line & Non-overlapping Label */}
                           <line
                             x1={padL}
                             y1={yPos(-20)}
                             x2={svgW - padR}
                             y2={yPos(-20)}
                             stroke="#dc2626"
-                            strokeWidth={1.9}
-                            strokeDasharray="3 3"
+                            strokeWidth={1.8}
+                            strokeDasharray="6 4"
+                          />
+                          <rect
+                            x={svgW - padR - 102}
+                            y={yPos(-20) + 3}
+                            width={98}
+                            height={15}
+                            rx={3}
+                            fill="#ffffff"
+                            opacity={0.9}
                           />
                           <text
-                            x={padL + 6}
-                            y={yPos(-20) + 13}
+                            x={svgW - padR - 8}
+                            y={yPos(-20) + 14}
+                            textAnchor="end"
                             fill="#b91c1c"
                             fontSize="10.5"
                             fontWeight="700"
                           >
-                            위험 임계 (-20%)
+                            -20% 스윙 경계
                           </text>
                         </g>
                       )}
@@ -2492,14 +2434,11 @@ export default function App() {
                       <span className="px-2.5 py-1 rounded-full bg-[#eff6ff] text-[#1d4ed8] border border-[#bfdbfe]">
                         실제값 곡선 (#1D4ED8 / #2563EB)
                       </span>
-                      <span className="px-2.5 py-1 rounded-full bg-[#f0f7ff] text-[#1e40af] border border-[#bfdbfe]">
-                        안정 구간 (-10% ~ +10%)
-                      </span>
-                      <span className="px-2.5 py-1 rounded-full bg-[#fffbeb] text-[#b45309] border border-[#fde68a]">
-                        주의 임계 경계 (±10% 파선 · ±10~20%)
+                      <span className="px-2.5 py-1 rounded-full bg-[#2563eb]/10 text-[#1e40af] border border-[#bfdbfe]">
+                        스윙 비이탈 구간 (-20% ~ +20% 반투명 영역)
                       </span>
                       <span className="px-2.5 py-1 rounded-full bg-[#fef2f2] text-[#b91c1c] border border-[#fecaca]">
-                        위험 임계 경계 (±20% 점선 · ±20% 초과)
+                        +20% / -20% 스윙 경계선 (점선 · ±20% 초과 이탈)
                       </span>
                     </div>
                   )}

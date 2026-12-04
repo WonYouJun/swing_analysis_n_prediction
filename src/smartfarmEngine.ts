@@ -688,33 +688,34 @@ export function computeCropSteering(
   if (rawStage === 'STANDBY') {
     gain = 0;
     steeringActive = false;
-    cnStatus = 'GBI 균형 구간 진입 → 조향 대기(STANDBY)';
+    cnStatus = '생육 밸런스(GBI)가 균형 구간 안에 있어 조향 개입 없이 대기(STANDBY) 유지';
   } else if (cnRatio >= cnMin && cnRatio <= cnMax && Math.abs(gbiScore) < 0.12) {
     finalStage = 'STANDBY';
     gain = 0;
     steeringActive = false;
-    cnStatus = `C/N율(${cnRatio.toFixed(2)}) 정상 밴드(${cnMin.toFixed(2)}~${cnMax.toFixed(2)}) 복귀 & GBI 안정 → 조향 자동 종료(STANDBY)`;
+    cnStatus = `광합성-질소 수지(${cnRatio.toFixed(2)})가 정상 범위(${cnMin.toFixed(2)}~${cnMax.toFixed(2)})로 복귀하고 생육 밸런스도 안정되어 표준 복귀(조향 종료)`;
   } else {
     steeringActive = true;
     gain = rawStage === 'GEN_2' || rawStage === 'VEG_2' ? 1.25 : 1.0;
     if (cnRatio < cnMin) {
       if (rawStage.startsWith('GEN')) {
         gain *= 1.2;
-        cnStatus = `C/N율(${cnRatio.toFixed(2)} < ${cnMin.toFixed(2)}) 질소 과다 성향 → 생식 조향 강도 상향 (Gain ${gain.toFixed(2)}x)`;
+        cnStatus = `광합성-질소 수지(${cnRatio.toFixed(2)} < ${cnMin.toFixed(2)})가 질소 과다 쪽이므로 생식 조향 처방 세기 강화 (${gain.toFixed(2)}배)`;
       } else {
         gain *= 0.7;
-        cnStatus = `C/N율(${cnRatio.toFixed(2)} < ${cnMin.toFixed(2)}) 질소 여유 → 영양 조향 강도 감쇄 (Gain ${gain.toFixed(2)}x)`;
+        cnStatus = `광합성-질소 수지(${cnRatio.toFixed(2)} < ${cnMin.toFixed(2)})가 질소 여유 상태이므로 영양 조향 처방 세기 완화 (${gain.toFixed(2)}배)`;
       }
     } else if (cnRatio > cnMax) {
       if (rawStage.startsWith('GEN')) {
         gain *= 0.7;
-        cnStatus = `C/N율(${cnRatio.toFixed(2)} > ${cnMax.toFixed(2)}) 탄수화물 과다/질소 부족 → 생식 조향 강도 감쇄 (Gain ${gain.toFixed(2)}x)`;
+        cnStatus = `광합성-질소 수지(${cnRatio.toFixed(2)} > ${cnMax.toFixed(2)})가 탄수화물 과다·질소 부족 쪽이므로 생식 조향 처방 세기 완화 (${gain.toFixed(2)}배)`;
       } else {
         gain *= 1.2;
-        cnStatus = `C/N율(${cnRatio.toFixed(2)} > ${cnMax.toFixed(2)}) 생식 과부하 우려 → 영양 조향 강도 상향 (Gain ${gain.toFixed(2)}x)`;
+        cnStatus = `광합성-질소 수지(${cnRatio.toFixed(2)} > ${cnMax.toFixed(2)})가 생식 과부하 우려 구간이므로 영양 조향 처방 세기 강화 (${gain.toFixed(2)}배)`;
       }
     } else {
-      cnStatus = `C/N율(${cnRatio.toFixed(2)}) 정상 밴드(${cnMin.toFixed(2)}~${cnMax.toFixed(2)}) 내 유지 → 표준 강도 처방 (Gain ${gain.toFixed(2)}x)`;
+      const gainTxt = Math.abs(gain - 1.0) < 1e-6 ? '1.0' : gain.toFixed(2);
+      cnStatus = `광합성(탄소) 대비 질소 수지(${cnRatio.toFixed(2)})가 정상 범위(${cnMin.toFixed(2)}~${cnMax.toFixed(2)}) 안이므로 기본 세기(${gainTxt}배)로 처방 유지`;
     }
   }
 
@@ -722,17 +723,18 @@ export function computeCropSteering(
   if (finalStage.startsWith('GEN') && params.tr_index < grCfg.tr_index_min) {
     if (finalStage === 'GEN_2') finalStage = 'GEN_1';
     gain = Math.min(gain, 0.6);
-    guardrailMsgs.push(
-      `T/R 불균형(tr_index=${params.tr_index.toFixed(2)} < ${grCfg.tr_index_min.toFixed(2)}) → GEN_2→GEN_1 하향 및 Gain 0.60 제한`
-    );
+    guardrailMsgs.push('지상부 대비 뿌리 부담 증가 · 오후 관수 조기 차단 및 야간 드라이백 강화');
   }
   if (finalStage.startsWith('GEN') && (params.cwsi >= grCfg.cwsi_max || params.vwc <= grCfg.vwc_min)) {
     gain = Math.min(gain, 0.65);
     guardrailMsgs.push(
-      `수분 스트레스 주의(CWSI=${params.cwsi.toFixed(2)}, VWC=${params.vwc.toFixed(1)}%) → 건조 조향 폭 제한`
+      `뿌리 수분 흡수 부담 감지(CWSI ${params.cwsi.toFixed(2)}, VWC ${params.vwc.toFixed(1)}%) · 과도한 건조 조향 제한`
     );
   }
-  const guardrailText = guardrailMsgs.length > 0 ? guardrailMsgs.join(' | ') : '정상 (인터락 미발동)';
+  const guardrailText =
+    guardrailMsgs.length > 0
+      ? `보호 작동 (${guardrailMsgs.join(' / ')})`
+      : '정상 (뿌리 흡수 여력 양호 · 관수 제한 미작동)';
 
   const intensityMap: Record<SteeringStage, number> = {
     GEN_2: 1.6,
