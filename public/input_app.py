@@ -1,3 +1,4 @@
+import io
 import json
 import math
 import os
@@ -521,12 +522,61 @@ def normalize_master_columns(df: pd.DataFrame) -> pd.DataFrame:
                 df = df.rename(columns={old_col: new_col})
     return df
 
+CSV_STRING_COLS = (
+    "zone_id",
+    "current_stage",
+    "steering_stage",
+    "steering_guardrail",
+    "steering_updated_at",
+    "steering_active",
+    "leaf_posture_code",
+)
+
+def _coerce_uploaded_string_cols(df: pd.DataFrame) -> pd.DataFrame:
+    if df is None or df.empty:
+        return df
+    df = df.copy()
+    df.columns = [str(c).lstrip("\ufeff").strip() for c in df.columns]
+    for col in CSV_STRING_COLS:
+        if col in df.columns:
+            df[col] = df[col].apply(lambda v: None if pd.isna(v) else str(v)).astype("object")
+    return df
+
+def read_csv_with_fallback(source) -> pd.DataFrame:
+    if isinstance(source, (bytes, bytearray)):
+        raw_bytes = bytes(source)
+    elif isinstance(source, str) and os.path.exists(source):
+        with open(source, "rb") as f:
+            raw_bytes = f.read()
+    else:
+        source.seek(0)
+        raw_bytes = source.read()
+        if isinstance(raw_bytes, str):
+            raw_bytes = raw_bytes.encode("utf-8")
+
+    dtype_map = {col: "object" for col in CSV_STRING_COLS}
+    for enc in ("utf-8-sig", "utf-8", "cp949", "euc-kr"):
+        try:
+            df = pd.read_csv(io.BytesIO(raw_bytes), encoding=enc, dtype=dtype_map)
+            return _coerce_uploaded_string_cols(df)
+        except UnicodeDecodeError:
+            continue
+        except Exception:
+            try:
+                df = pd.read_csv(io.BytesIO(raw_bytes), encoding=enc)
+                return _coerce_uploaded_string_cols(df)
+            except UnicodeDecodeError:
+                continue
+    text_decoded = raw_bytes.decode("utf-8-sig", errors="replace")
+    df = pd.read_csv(io.StringIO(text_decoded))
+    return _coerce_uploaded_string_cols(df)
+
 @st.cache_data
 def load_benchmark_data():
     for path in possible_paths:
         if os.path.exists(path):
             try:
-                df = pd.read_csv(path, encoding="utf-8-sig")
+                df = read_csv_with_fallback(path)
                 df = normalize_master_columns(df)
                 return df, path
             except Exception:
@@ -2277,10 +2327,16 @@ with tab3:
         if uploaded_file is not None:
             try:
                 uploaded_file.seek(0)
-                if uploaded_file.name.endswith(".csv"):
-                    df_upload = pd.read_csv(uploaded_file)
+                if uploaded_file.name.lower().endswith(".csv"):
+                    df_upload = read_csv_with_fallback(uploaded_file)
                 else:
-                    df_upload = pd.read_excel(uploaded_file)
+                    dtype_map = {col: "object" for col in CSV_STRING_COLS}
+                    try:
+                        df_upload = pd.read_excel(uploaded_file, dtype=dtype_map)
+                    except Exception:
+                        uploaded_file.seek(0)
+                        df_upload = pd.read_excel(uploaded_file)
+                    df_upload = _coerce_uploaded_string_cols(df_upload)
 
                 st.markdown(
                     f"""
@@ -2416,7 +2472,7 @@ with tab4:
                 label="📥 현재 DB 데이터를 표준 CSV로 다운로드 (yield_swing_export.csv)",
                 data=csv,
                 file_name="yield_swing_export.csv",
-                mime="text/csv"
+                mime="text/csv; charset=utf-8"
             )
         else:
             st.info("아직 저장된 데이터가 없습니다.")

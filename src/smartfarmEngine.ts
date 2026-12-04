@@ -1181,22 +1181,91 @@ const STRING_CSV_COLS = new Set([
   'leaf_posture_code',
 ]);
 
+/**
+ * CSV 바이트 배열을 utf-8-sig -> utf-8 -> cp949 -> euc-kr 순서로 안전 디코딩
+ */
+export function decodeCsvBytesWithFallback(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  const hasUtf8Bom =
+    bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
+  if (hasUtf8Bom) {
+    try {
+      return new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(3));
+    } catch {
+      // Fall through to encoding fallback chain
+    }
+  }
+  for (const enc of ['utf-8', 'cp949', 'euc-kr']) {
+    try {
+      const decoded = new TextDecoder(enc, { fatal: true }).decode(bytes);
+      return decoded.replace(/^\uFEFF/, '');
+    } catch {
+      continue;
+    }
+  }
+  return new TextDecoder('utf-8').decode(bytes).replace(/^\uFEFF/, '');
+}
+
+function splitCsvRecords(csvText: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < csvText.length; i++) {
+    const ch = csvText[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (csvText[i + 1] === '"') {
+          cell += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        cell += ch;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      row.push(cell.trim());
+      cell = '';
+    } else if (ch === '\r') {
+      if (csvText[i + 1] === '\n') i++;
+      row.push(cell.trim());
+      if (row.some((c) => c !== '')) rows.push(row);
+      row = [];
+      cell = '';
+    } else if (ch === '\n') {
+      row.push(cell.trim());
+      if (row.some((c) => c !== '')) rows.push(row);
+      row = [];
+      cell = '';
+    } else {
+      cell += ch;
+    }
+  }
+  row.push(cell.trim());
+  if (row.some((c) => c !== '')) rows.push(row);
+  return rows;
+}
+
 export function parseCsvText(csvText: string): Record<string, string | number>[] {
   const cleaned = csvText.replace(/^\uFEFF/, '').trim();
   if (!cleaned) return [];
-  const lines = cleaned.split(/\r?\n/).filter((l) => l.trim().length > 0);
-  if (lines.length < 2) return [];
+  const parsedLines = splitCsvRecords(cleaned);
+  if (parsedLines.length < 2) return [];
 
-  const headers = lines[0]
-    .split(',')
-    .map((h) => {
-      const rawH = h.trim().replace(/^"|"$/g, '');
-      return CSV_COL_ALIASES[rawH] ?? rawH;
-    });
+  const headers = parsedLines[0].map((h) => {
+    const rawH = h.trim().replace(/^"|"$/g, '');
+    return CSV_COL_ALIASES[rawH] ?? rawH;
+  });
   const rows: Record<string, string | number>[] = [];
 
-  for (let i = 1; i < lines.length; i++) {
-    const cols = lines[i].split(',').map((c) => c.trim().replace(/^"|"$/g, ''));
+  for (let i = 1; i < parsedLines.length; i++) {
+    const cols = parsedLines[i];
     if (cols.length < 2) continue;
     const obj: Record<string, string | number> = {};
     headers.forEach((h, idx) => {

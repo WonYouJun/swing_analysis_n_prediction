@@ -27,6 +27,7 @@ import {
   buildInitialSeedData,
   calculateDerivedVariables,
   computeCropSteering,
+  decodeCsvBytesWithFallback,
   DEFAULT_STEERING_CALIB,
   FACTOR_LABELS,
   getBenchmarkValue,
@@ -683,16 +684,25 @@ export default function App() {
     setTab3Computed(null);
     const reader = new FileReader();
     reader.onload = (ev) => {
-      const text = String(ev.target?.result ?? '');
-      const parsed = parseCsvText(text);
-      if (parsed.length === 0) {
-        setTab3Message('CSV 파일에서 유효한 데이터 행을 찾지 못했습니다.');
+      try {
+        const result = ev.target?.result;
+        const text =
+          result instanceof ArrayBuffer
+            ? decodeCsvBytesWithFallback(result)
+            : String(result ?? '');
+        const parsed = parseCsvText(text);
+        if (parsed.length === 0) {
+          setTab3Message('CSV 파일에서 유효한 데이터 행을 찾지 못했습니다.');
+          setUploadedPreview([]);
+        } else {
+          setUploadedPreview(parsed);
+        }
+      } catch (err) {
+        setTab3Message(`파일 디코딩/파싱 중 오류 발생: ${String(err)}`);
         setUploadedPreview([]);
-      } else {
-        setUploadedPreview(parsed);
       }
     };
-    reader.readAsText(file, 'utf-8');
+    reader.readAsArrayBuffer(file);
   };
 
   const handleLoadSampleUpload = () => {
@@ -725,39 +735,50 @@ export default function App() {
 
   const handleExecuteBatchCalc = () => {
     if (uploadedPreview.length === 0) return;
-    const processed = calculateDerivedVariables(uploadedPreview);
-    const steered = applyBatchCropSteering(processed, steeringCalib);
-    setRows(steered);
-    setTab3Computed(steered);
-    if (steered.length > 0) {
-      const latestRow = [...steered].sort(
-        (a, b) => a.week_no - b.week_no || a.zone_id.localeCompare(b.zone_id)
-      )[steered.length - 1];
-      if (!selectedZones.includes(latestRow.zone_id)) {
-        setSelectedZones([latestRow.zone_id]);
+    try {
+      const processed = calculateDerivedVariables(uploadedPreview);
+      const steered = applyBatchCropSteering(processed, steeringCalib);
+      setRows(steered);
+      setTab3Computed(steered);
+      if (steered.length > 0) {
+        const latestRow = [...steered].sort(
+          (a, b) => a.week_no - b.week_no || a.zone_id.localeCompare(b.zone_id)
+        )[steered.length - 1];
+        if (!selectedZones.includes(latestRow.zone_id)) {
+          setSelectedZones([latestRow.zone_id]);
+        }
+        syncActiveTarget(latestRow.zone_id, latestRow.week_no, steered, true);
+        setTab2Message(null);
+        setTab3Message(
+          `총 ${steered.length}주차 데이터 자동 연산 및 통합 DB 반영이 완료되었습니다. ([${latestRow.zone_id}] ${latestRow.week_no}주차가 Tab 2 생육 조향 기본 타겟으로 자동 동기화되었습니다.)`
+        );
       }
-      syncActiveTarget(latestRow.zone_id, latestRow.week_no, steered, true);
-      setTab2Message(null);
-      setTab3Message(
-        `총 ${steered.length}주차 데이터 자동 연산 및 통합 DB 반영이 완료되었습니다. ([${latestRow.zone_id}] ${latestRow.week_no}주차가 Tab 2 생육 조향 기본 타겟으로 자동 동기화되었습니다.)`
-      );
+    } catch (err) {
+      setTab3Message(`파일 처리 중 오류 발생: ${String(err)}`);
     }
   };
 
-  // Tab 4 CSV Download
+  // Tab 4 CSV Download (UTF-8-SIG BOM + RFC-4180 quoting for Excel & round-trip re-upload)
   const handleDownloadDbCsv = () => {
     if (rows.length === 0) return;
     const headers = Object.keys(rows[0]);
+    const formatCsvCell = (val: unknown): string => {
+      if (val === null || val === undefined) return '';
+      const s = String(val);
+      if (/[",\r\n]/.test(s)) {
+        return `"${s.replace(/"/g, '""')}"`;
+      }
+      return s;
+    };
     const csvLines = [
-      headers.join(','),
+      headers.map(formatCsvCell).join(','),
       ...rows.map((r) =>
-        headers.map((h) => {
-          const val = r[h as keyof SmartFarmRow];
-          return val === null || val === undefined ? '' : String(val);
-        }).join(',')
+        headers.map((h) => formatCsvCell(r[h as keyof SmartFarmRow])).join(',')
       ),
     ];
-    const blob = new Blob(['\uFEFF' + csvLines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const blob = new Blob(['\uFEFF' + csvLines.join('\r\n')], {
+      type: 'text/csv;charset=utf-8;',
+    });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
