@@ -1266,6 +1266,20 @@ if "active_week_no" not in st.session_state:
     else:
         st.session_state["active_week_no"] = 1
 
+# 페이지 최상단(사이드바 · st.tabs 및 모든 위젯 생성 전)에서 보류된 전역 타겟 동기화 반영
+_pending_zone = st.session_state.pop("pending_sync_zone", None)
+_pending_week = st.session_state.pop("pending_sync_week", None)
+if _pending_zone is not None:
+    _p_zone_str = str(_pending_zone)
+    st.session_state["active_zone_id"] = _p_zone_str
+    for _zk in ["tab2_steer_zone", "tab6_zone_select", "tab7_zone_select"]:
+        st.session_state[_zk] = _p_zone_str
+if _pending_week is not None:
+    _p_week_int = int(_pending_week)
+    st.session_state["active_week_no"] = _p_week_int
+    for _wk in ["tab2_steer_week", "tab6_week_select", "tab7_base_week_select"]:
+        st.session_state[_wk] = _p_week_int
+
 def clear_tab2_widget_cache(zone_val: str | None = None, week_val: int | None = None):
     if zone_val is not None and week_val is not None:
         suffix = f"_{zone_val}_{int(week_val)}"
@@ -1286,10 +1300,9 @@ def sync_active_target(zone_val: str, week_val: int, sync_widgets: bool = False)
     st.session_state["active_zone_id"] = str(zone_val)
     st.session_state["active_week_no"] = int(week_val)
     if sync_widgets:
-        for zk in ["tab2_steer_zone", "tab6_zone_select", "tab7_zone_select"]:
-            st.session_state[zk] = str(zone_val)
-        for wk in ["tab2_steer_week", "tab6_week_select", "tab7_base_week_select"]:
-            st.session_state[wk] = int(week_val)
+        # 위젯 인스턴스화 이후 직접 수정 오류 방지를 위해 보류 세션 변수에 저장 후 rerun 최상단에서 반영
+        st.session_state["pending_sync_zone"] = str(zone_val)
+        st.session_state["pending_sync_week"] = int(week_val)
 
 def render_synced_slider_input(
     label: str,
@@ -2354,6 +2367,7 @@ with tab3:
                 else:
                     st.info("ℹ️ ※ 아래 **'4.8.1절 공식 적용 및 자동 연산 실행'** 버튼을 눌러야 통합 DB에 저장되고 Tab 2 생육 조향에 반영됩니다.")
 
+                _tab3_need_rerun = False
                 if st.button("🚀 4.8.1절 공식 적용 및 자동 연산 실행", key="tab3_calc_button", use_container_width=True):
                     df_processed = calculate_derived_variables(df_upload)
                     df_processed = apply_batch_crop_steering(df_processed, df_bench, load_steering_calib())
@@ -2367,17 +2381,19 @@ with tab3:
                         latest_row = df_processed.sort_values(by=["week_no", "zone_id"]).iloc[-1]
                         target_zone = str(latest_row["zone_id"])
                         target_week = int(latest_row["week_no"])
-                        sync_active_target(target_zone, target_week, sync_widgets=True)
+                    st.session_state["pending_sync_zone"] = target_zone
+                    st.session_state["pending_sync_week"] = target_week
+                    sync_active_target(target_zone, target_week, sync_widgets=True)
                     st.session_state["tab3_last_result"] = {
                         "count": len(df_processed),
                         "zone_id": target_zone,
                         "week_no": target_week,
                         "df": df_processed,
                     }
-                    st.rerun()
+                    _tab3_need_rerun = True
 
                 tab3_res = st.session_state.get("tab3_last_result")
-                if tab3_res and isinstance(tab3_res.get("df"), pd.DataFrame):
+                if not _tab3_need_rerun and tab3_res and isinstance(tab3_res.get("df"), pd.DataFrame):
                     df_processed = tab3_res["df"]
                     st.success(
                         f"🎉 총 {tab3_res['count']:,}주차 데이터 자동 연산 및 DB 저장 완료! "
@@ -2412,7 +2428,10 @@ with tab3:
                     )
                     st.dataframe(styled_summary, use_container_width=True, height=320)
             except Exception as e:
+                _tab3_need_rerun = False
                 st.error(f"❌ 파일 처리 중 오류 발생: {e}")
+            if _tab3_need_rerun:
+                st.rerun()
         else:
             st.info("💡 안내: 상단의 **Browse files** 버튼을 클릭하여 원천 CSV 또는 Excel 파일을 업로드해 주세요.")
 
