@@ -1108,6 +1108,133 @@ export default function App() {
       })
       .filter((item): item is NonNullable<typeof item> => item !== null);
 
+    const getDiagRefValue = (mKey: SourceFeatureKey, weekNum: number): number | null => {
+      const bench = getBenchmarkValue(diagZone, weekNum, mKey);
+      if (bench !== null && Number.isFinite(bench)) return bench;
+      const vals = zoneRows
+        .map((r) => Number(r[mKey]))
+        .filter((v) => Number.isFinite(v));
+      if (vals.length === 0) return null;
+      return vals.reduce((s, v) => s + v, 0) / vals.length;
+    };
+
+    const featureDirRules: Record<
+      SourceFeatureKey,
+      { tol: number; high: string; low: string; flat: string }
+    > = {
+      stem_diameter: {
+        tol: 0.2,
+        high: '굵어짐 (기준 초과 ▲ · 초세 과다·영양 성향)',
+        low: '가늘어짐 (기준 미달 ▼ · 초세 약화·생식 성향)',
+        flat: '적정 굵기 (기준 부합 ●)',
+      },
+      t_leaf: {
+        tol: 0.3,
+        high: '높음 (기준 초과 ▲ · 고온·증산 부하)',
+        low: '낮음 (기준 미달 ▼ · 엽온 저하·증산 둔화)',
+        flat: '적정 엽온 (기준 부합 ●)',
+      },
+      dli_daily: {
+        tol: 0.8,
+        high: '높음 (기준 초과 ▲ · 광량 충분·동화 증가)',
+        low: '낮음 (기준 미달 ▼ · 일사 부족·광합성 저하)',
+        flat: '적정 광량 (기준 부합 ●)',
+      },
+      rtr: {
+        tol: 0.5,
+        high: '높음 (기준 초과 ▲ · 광 대비 저온·생식 성향)',
+        low: '낮음 (기준 미달 ▼ · 광 대비 고온·도장 우려)',
+        flat: '적정 광-온 비 (기준 부합 ●)',
+      },
+      t_mean: {
+        tol: 0.4,
+        high: '높음 (기준 초과 ▲ · 고온·호흡 소모 증가)',
+        low: '낮음 (기준 미달 ▼ · 저온·생육/대사 둔화)',
+        flat: '적정 온도 (기준 부합 ●)',
+      },
+      t_day: {
+        tol: 0.5,
+        high: '높음 (기준 초과 ▲ · 주간 고온·열 부하)',
+        low: '낮음 (기준 미달 ▼ · 주간 저온·광합성 둔화)',
+        flat: '적정 주간온도 (기준 부합 ●)',
+      },
+      t_night: {
+        tol: 0.4,
+        high: '높음 (기준 초과 ▲ · 야간 고온·영양 성향)',
+        low: '낮음 (기준 미달 ▼ · 야간 저온·전류 둔화)',
+        flat: '적정 야간온도 (기준 부합 ●)',
+      },
+      vpd_mean: {
+        tol: 0.08,
+        high: '높음 (기준 초과 ▲ · 대기 건조·증산 부담)',
+        low: '낮음 (기준 미달 ▼ · 다습·증산 정체)',
+        flat: '적정 VPD (기준 부합 ●)',
+      },
+      vpd_max: {
+        tol: 0.12,
+        high: '높음 (기준 초과 ▲ · 한낮 건조·기공 닫힘 우려)',
+        low: '낮음 (기준 미달 ▼ · 주간 다습·증산 부진)',
+        flat: '적정 최고 VPD (기준 부합 ●)',
+      },
+      cwsi: {
+        tol: 0.03,
+        high: '높음 (기준 초과 ▲ · 수분 스트레스 상승)',
+        low: '낮음 (기준 미달 ▼ · 수분 여력 양호)',
+        flat: '적정 수분 상태 (기준 부합 ●)',
+      },
+      fruit_load: {
+        tol: 2.0,
+        high: '높음 (기준 초과 ▲ · 착과 과다·초세 부담)',
+        low: '낮음 (기준 미달 ▼ · 착과 부족·영양 치우침)',
+        flat: '적정 착과량 (기준 부합 ●)',
+      },
+      vwc: {
+        tol: 1.5,
+        high: '높음 (기준 초과 ▲ · 근권 과습·영양 성향)',
+        low: '낮음 (기준 미달 ▼ · 배지 건조·생식 자극)',
+        flat: '적정 배지 수분 (기준 부합 ●)',
+      },
+      drainage_rate: {
+        tol: 2.0,
+        high: '높음 (기준 초과 ▲ · 배액 과다·세척 증가)',
+        low: '낮음 (기준 미달 ▼ · 배액 부족·염류 주의)',
+        flat: '적정 배액율 (기준 부합 ●)',
+      },
+    };
+
+    const describeFeatureDirection = (
+      mKey: SourceFeatureKey,
+      obsVal: number | null,
+      refVal: number | null
+    ): { label: string; state: 'high' | 'low' | 'flat'; delta: number | null } => {
+      if (obsVal === null || refVal === null || !Number.isFinite(obsVal) || !Number.isFinite(refVal)) {
+        return { label: '판정 불가 (-)', state: 'flat', delta: null };
+      }
+      const delta = obsVal - refVal;
+      const rule = featureDirRules[mKey] ?? {
+        tol: 0.1,
+        high: '높음 (기준 초과 ▲)',
+        low: '낮음 (기준 미달 ▼)',
+        flat: '적정 수준 (기준 부합 ●)',
+      };
+      if (delta > rule.tol) return { label: rule.high, state: 'high', delta };
+      if (delta < -rule.tol) return { label: rule.low, state: 'low', delta };
+      return { label: rule.flat, state: 'flat', delta };
+    };
+
+    const stagePlainLabel = (stageVal: string | null | undefined): string => {
+      if (!stageVal) return '미기록';
+      const s = String(stageVal).trim().toUpperCase();
+      const map: Record<string, string> = {
+        STANDBY: '균형 유지(STANDBY)',
+        VEG_1: '초기 영양생장 보강(VEG_1)',
+        VEG_2: '강한 영양생장 유도(VEG_2)',
+        GEN_1: '초기 생식생장 전환(GEN_1)',
+        GEN_2: '강한 생식생장 유도(GEN_2)',
+      };
+      return map[s] ?? (s || '미기록');
+    };
+
     return {
       macroCorr,
       sigCandidates,
@@ -1121,6 +1248,9 @@ export default function App() {
       lagWeek,
       lagRow,
       steeringTraceRows,
+      getDiagRefValue,
+      describeFeatureDirection,
+      stagePlainLabel,
     };
   }, [rows, diagZone, currentDiagWeek, diagTargetRow, rThreshold, pThreshold]);
 
@@ -3545,16 +3675,16 @@ export default function App() {
                         {diagResults.hasSignificantFactor && diagResults.topFactor ? (
                           <div className="space-y-3">
                             <div className="bg-[#eff6ff] text-[#0f172a] px-3 py-2 rounded-lg text-xs font-bold">
-                              [2단계 요약] 인자별 매핑 원천 피처 최상위 매칭 ({diagResults.sigCandidates.length}개 전체 연산 완료)
+                              [2단계 요약] 인자별 매핑 원천 피처 최상위 매칭 · 기준 대비 방향 ({diagResults.sigCandidates.length}개)
                             </div>
                             <div className="overflow-x-auto border border-[#e2e8f0] rounded-xl">
                               <table className="w-full text-xs">
                                 <thead className="bg-[#f1f5f9] text-[#0f172a]">
                                   <tr>
-                                    <th className="px-3 py-2 text-left font-bold">1단계 유의미 인자</th>
-                                    <th className="px-3 py-2 text-right font-bold">Macro (r)</th>
-                                    <th className="px-3 py-2 text-left font-bold">최대 상관 매핑 피처</th>
-                                    <th className="px-3 py-2 text-right font-bold">Micro (r / p)</th>
+                                    <th className="px-3 py-2 text-left font-bold">1단계 인자</th>
+                                    <th className="px-3 py-2 text-left font-bold">최대 상관 피처 (r)</th>
+                                    <th className="px-3 py-2 text-left font-bold">기준 대비 방향 (7주 전 기준)</th>
+                                    <th className="px-3 py-2 text-right font-bold">기준 대비 편차 (t-7 · t)</th>
                                   </tr>
                                 </thead>
                                 <tbody className="divide-y divide-[#f1f5f9] tabular-nums">
@@ -3563,21 +3693,82 @@ export default function App() {
                                     const bestMicro = sfMicros.length
                                       ? sfMicros.reduce((b, cur) => (cur.absR > b.absR ? cur : b))
                                       : null;
+                                    const fmtDelta = (d: number | null, u: string) => {
+                                      if (d === null || !Number.isFinite(d)) return '-';
+                                      const sign = d >= 0 ? '+' : '';
+                                      if (u === '°C' || u === '%') return `${sign}${d.toFixed(2)}${u}`;
+                                      return u ? `${sign}${d.toFixed(2)} ${u}` : `${sign}${d.toFixed(2)}`;
+                                    };
+                                    let dirInfo: {
+                                      label: string;
+                                      state: 'high' | 'low' | 'flat';
+                                      delta: number | null;
+                                    } = { label: '-', state: 'flat', delta: null };
+                                    let deltaText = '-';
+                                    if (bestMicro) {
+                                      const lagObsRaw = diagResults.lagRow ? Number(diagResults.lagRow[bestMicro.key]) : null;
+                                      const lagObs = lagObsRaw !== null && Number.isFinite(lagObsRaw) ? lagObsRaw : null;
+                                      const currObsRaw = diagTargetRow ? Number(diagTargetRow[bestMicro.key]) : null;
+                                      const currObs = currObsRaw !== null && Number.isFinite(currObsRaw) ? currObsRaw : null;
+                                      const lagRef = diagResults.getDiagRefValue(bestMicro.key, diagResults.lagWeek);
+                                      const currRef = diagResults.getDiagRefValue(bestMicro.key, currentDiagWeek);
+                                      dirInfo = diagResults.describeFeatureDirection(
+                                        bestMicro.key,
+                                        lagObs !== null ? lagObs : currObs,
+                                        lagObs !== null ? lagRef : currRef
+                                      );
+                                      const currDelta =
+                                        currObs !== null && currRef !== null ? currObs - currRef : null;
+                                      const lagArrow =
+                                        dirInfo.delta === null ? '' : dirInfo.delta > 0 ? '▲' : dirInfo.delta < 0 ? '▼' : '●';
+                                      const currArrow =
+                                        currDelta === null ? '' : currDelta > 0 ? '▲' : currDelta < 0 ? '▼' : '●';
+                                      if (diagResults.lagWeek === currentDiagWeek) {
+                                        deltaText =
+                                          currDelta !== null ? `당해 ${fmtDelta(currDelta, bestMicro.unit)} ${currArrow}` : '-';
+                                      } else {
+                                        const t7Part =
+                                          dirInfo.delta !== null
+                                            ? `7주 전 ${fmtDelta(dirInfo.delta, bestMicro.unit)} ${lagArrow}`
+                                            : '7주 전 -';
+                                        const t0Part =
+                                          currDelta !== null
+                                            ? `당해 ${fmtDelta(currDelta, bestMicro.unit)} ${currArrow}`
+                                            : '당해 -';
+                                        deltaText = `${t7Part} · ${t0Part}`;
+                                      }
+                                    }
                                     return (
                                       <tr key={sf.key} className={idx === 0 ? 'bg-[#eff6ff] font-semibold' : 'hover:bg-[#f8fafc]'}>
                                         <td className="px-3 py-2 text-left text-[#0f172a]">
                                           #{idx + 1} {sf.label}
                                         </td>
-                                        <td className="px-3 py-2 text-right font-mono-num">
-                                          {sf.r.toFixed(4)}
-                                        </td>
                                         <td className="px-3 py-2 text-left text-[#1d4ed8] font-semibold">
-                                          {bestMicro ? bestMicro.label : '-'}
+                                          {bestMicro ? (
+                                            <>
+                                              {bestMicro.label}{' '}
+                                              <span className="font-mono-num text-[11px] text-[#475569] font-normal">
+                                                (r={bestMicro.r >= 0 ? '+' : ''}
+                                                {bestMicro.r.toFixed(3)})
+                                              </span>
+                                            </>
+                                          ) : (
+                                            '-'
+                                          )}
                                         </td>
-                                        <td className="px-3 py-2 text-right font-mono-num">
-                                          {bestMicro
-                                            ? `${bestMicro.r.toFixed(4)} (p=${bestMicro.pValue.toFixed(4)})`
-                                            : '-'}
+                                        <td
+                                          className={`px-3 py-2 text-left ${
+                                            dirInfo.state === 'high'
+                                              ? 'text-[#b45309] font-semibold'
+                                              : dirInfo.state === 'low'
+                                                ? 'text-[#1d4ed8] font-semibold'
+                                                : 'text-[#475569]'
+                                          }`}
+                                        >
+                                          {dirInfo.label}
+                                        </td>
+                                        <td className="px-3 py-2 text-right font-mono-num text-[11px] text-[#334155]">
+                                          {deltaText}
                                         </td>
                                       </tr>
                                     );
@@ -3586,7 +3777,7 @@ export default function App() {
                               </table>
                             </div>
                             <p className="text-[11px] text-[#475569] px-1">
-                              각 1단계 인자의 생리적 특성에 매핑된 원천 피처만 선별 분석했습니다. 아래 교차 매트릭스와 상세 표에서 전체 결과를 비교할 수 있습니다.
+                              방향성(▲ 초과 / ▼ 미달)은 해당 주차 9S-9P 기준선(미제공 시 구역 평균) 대비 7주 전(t-7) 관측값 기준으로 판정했습니다.
                             </p>
                           </div>
                         ) : (
@@ -3915,68 +4106,204 @@ export default function App() {
                               : null;
                             const topCommon = diagResults.commonMicroSummary[0] ?? null;
                             const lRow = diagResults.lagRow;
+                            const swingPct =
+                              diagTargetRow?.swing_index !== null &&
+                              diagTargetRow?.swing_index !== undefined &&
+                              Number.isFinite(diagTargetRow.swing_index)
+                                ? ` (수확량 스윙 ${diagTargetRow.swing_index >= 0 ? '+' : ''}${diagTargetRow.swing_index.toFixed(1)}%)`
+                                : '';
+
+                            const tcDir = topCommon
+                              ? diagResults.describeFeatureDirection(
+                                  topCommon.key,
+                                  topCommon.lagVal,
+                                  diagResults.getDiagRefValue(topCommon.key, diagResults.lagWeek)
+                                )
+                              : null;
+
+                            const tmLagVal =
+                              topMicro && Number.isFinite(Number(lRow[topMicro.key]))
+                                ? Number(lRow[topMicro.key])
+                                : null;
+                            const tmDir =
+                              topMicro && (!topCommon || topMicro.key !== topCommon.key)
+                                ? diagResults.describeFeatureDirection(
+                                    topMicro.key,
+                                    tmLagVal,
+                                    diagResults.getDiagRefValue(topMicro.key, diagResults.lagWeek)
+                                  )
+                                : null;
+
+                            const lagDliRef = diagResults.getDiagRefValue('dli_daily', diagResults.lagWeek);
+                            const currDliRef = diagResults.getDiagRefValue('dli_daily', currentDiagWeek);
+                            const lagDliDiff = lagDliRef !== null ? lRow.dli_daily - lagDliRef : 0;
+                            const currDliVal = diagTargetRow?.dli_daily ?? lRow.dli_daily;
+                            const currDliDiff = currDliRef !== null ? currDliVal - currDliRef : 0;
+                            const lagDliWord =
+                              lagDliDiff > 0.8 ? '충분했던' : lagDliDiff < -0.8 ? '부족했던' : '적정했던';
+                            const currDliWord =
+                              currDliDiff > 0.8
+                                ? '높아졌습니다'
+                                : currDliDiff < -0.8
+                                  ? '부족한 상태입니다'
+                                  : '안정 수준을 회복했습니다';
+
+                            const lagTRef = diagResults.getDiagRefValue('t_mean', diagResults.lagWeek);
+                            const currTRef = diagResults.getDiagRefValue('t_mean', currentDiagWeek);
+                            const lagTDiff = lagTRef !== null ? lRow.t_mean - lagTRef : 0;
+                            const currTVal = diagTargetRow?.t_mean ?? lRow.t_mean;
+                            const currTDiff = currTRef !== null ? currTVal - currTRef : 0;
+
+                            const tcState = tcDir?.state ?? 'flat';
+                            const tmState = tmDir?.state ?? tcState;
+                            const checkKeys = new Set<string>(
+                              [topCommon?.key, topMicro?.key].filter(
+                                (k): k is NonNullable<typeof k> => Boolean(k)
+                              )
+                            );
+                            const checkPoints: string[] = [];
+                            if (
+                              (checkKeys.has('t_leaf') ||
+                                checkKeys.has('t_day') ||
+                                checkKeys.has('vpd_mean') ||
+                                checkKeys.has('vpd_max')) &&
+                              (tcState === 'high' || tmState === 'high')
+                            ) {
+                              checkPoints.push(
+                                '한낮 엽온·건조 부하가 높았던 구간과 맞물리므로 차광 스크린 개도, 환기 시점, 오후 관수 전략을 점검하세요.'
+                              );
+                            }
+                            if (checkKeys.has('stem_diameter')) {
+                              if (tcState === 'low' || tmState === 'low') {
+                                checkPoints.push(
+                                  '줄기가 가늘어지며 초세가 약화된 흐름이므로 착과 부담(적과)을 줄이고 야간온도·드라이백 강도를 완화해 초세를 보강하세요.'
+                                );
+                              } else if (tcState === 'high' || tmState === 'high') {
+                                checkPoints.push(
+                                  '줄기가 굵어지며 영양생장 쪽으로 치우친 흐름이므로 야간 드라이백 강화와 급액 EC 상향으로 생식 전환이 작동하는지 확인하세요.'
+                                );
+                              }
+                            }
+                            if (checkKeys.has('dli_daily') || checkKeys.has('rtr')) {
+                              checkPoints.push(
+                                '일사량 변화 대비 평균온도(RTR)가 지나치게 높거나 낮아 동화산물 호흡 손실이 커지지 않도록 주·야간 온도 차이를 점검하세요.'
+                              );
+                            }
+                            if (
+                              checkKeys.has('vwc') ||
+                              checkKeys.has('drainage_rate') ||
+                              checkKeys.has('cwsi') ||
+                              checkKeys.has('fruit_load')
+                            ) {
+                              checkPoints.push(
+                                '근권 배지 수분(VWC)·배액율과 현재 착과량 균형이 맞는지 확인해 뿌리 부담(T/R 불균형)을 미리 완화해 주세요.'
+                              );
+                            }
+                            if (checkPoints.length === 0) {
+                              checkPoints.push(
+                                '핵심 환경 편차가 확인된 주간에는 급액 EC·야간 드라이백·환기 설정을 기준선 근처로 부드럽게 복귀시켜 주세요.'
+                              );
+                            }
+                            checkPoints.push(
+                              '이번 주의 환경·조향 상태는 향후 6~8주 뒤 수확량으로 다시 돌아오므로, Tab 2에서 C/N 균형과 T/R 보호 작동 여부를 함께 점검해 주세요.'
+                            );
+
                             return (
                               <div className="bg-[#eff6ff] border border-[#bfdbfe] border-l-[5px] border-l-[#2563eb] rounded-xl p-4 text-sm text-[#0f172a] leading-relaxed flex items-start gap-3">
                                 <AlertTriangle className="w-5 h-5 text-[#2563eb] shrink-0 mt-0.5" />
-                                <div>
-                                  <div className="font-bold mb-1">
-                                    엔지니어링 인사이트 (7주 시차 리드타임 &amp; 4.2 조향 이력 대조 분석)
+                                <div className="space-y-2.5 text-xs sm:text-sm text-[#334155]">
+                                  <div className="font-extrabold text-[#0f172a] text-sm">
+                                    현장 재배사 인사이트 (7주 시차 원인 추적 · {currentDiagWeek}주차)
                                   </div>
-                                  <p className="text-xs sm:text-sm text-[#475569] space-y-1">
-                                    <span className="block">
-                                      현재 <strong className="text-[#0f172a]">{currentDiagWeek}주차</strong> 수확량 스윙의 1단계 유의미 인자는 총{' '}
-                                      <strong className="text-[#0f172a]">{diagResults.sigCandidates.length}개</strong>이며, 최상위 병목 인자는{' '}
-                                      <strong className="text-[#0f172a]">[ {diagResults.topFactor.label} ]</strong>{' '}
-                                      (<code className="font-mono-num">r = {diagResults.topFactor.r.toFixed(4)}</code>)로 진단되었습니다.
-                                    </span>
-                                    <span className="block">
-                                      전체 유의미 인자 매핑 기준 2단계 공통 핵심 원천 피처는{' '}
-                                      {topCommon && (
+                                  <div>
+                                    <div className="font-bold text-[#1d4ed8] mb-0.5">① 핵심 요약</div>
+                                    <p>
+                                      <strong className="text-[#0f172a]">{currentDiagWeek}주차</strong> 수확량 변동{swingPct}의 가장 큰 배경은{' '}
+                                      <strong className="text-[#0f172a]">&apos;{diagResults.topFactor.label}&apos;</strong> 변화이며,{' '}
+                                      {topCommon && tcDir ? (
                                         <>
-                                          <strong className="text-[#0f172a]">{topCommon.label}</strong>(유의{' '}
-                                          <code className="font-mono-num">{topCommon.affectedCount}/{topCommon.mappedCount}</code>, 평균{' '}
-                                          <code className="font-mono-num">|r| = {topCommon.avgAbsR.toFixed(4)}</code>)
-                                          {topMicro && topMicro.key !== topCommon.key
-                                            ? ` · 최상위 인자 기준 최대 상관 변수: ${topMicro.label}(r = ${topMicro.r.toFixed(4)})`
-                                            : ''}
-                                          {' / '}
-                                        </>
-                                      )}
-                                      7주 전 <strong className="text-[#0f172a]">{diagResults.lagWeek}주차</strong> 일일 광량(
-                                      <code className="font-mono-num">dli_daily</code>)은{' '}
-                                      <code className="font-mono-num font-bold text-[#0f172a]">
-                                        {lRow.dli_daily.toFixed(2)}
-                                      </code>
-                                      , 평균온도(<code className="font-mono-num">t_mean</code>)는{' '}
-                                      <code className="font-mono-num font-bold text-[#0f172a]">
-                                        {lRow.t_mean.toFixed(2)}
-                                      </code>
-                                      (당해주차 일일 광량 <code className="font-mono-num">{diagTargetRow?.dli_daily.toFixed(2)}</code>)로 나타났습니다.
-                                    </span>
-                                    <span className="block">
-                                      또한{' '}
-                                      {lRow.steering_stage ? (
-                                        <>
-                                          7주 전 조향 상태는 <code className="font-mono-num font-bold">{lRow.steering_stage}</code>
-                                          {lRow.gbi_score !== null && (
-                                            <>
-                                              (GBI <code className="font-mono-num">{lRow.gbi_score >= 0 ? '+' : ''}{lRow.gbi_score.toFixed(3)}</code>
-                                              {lRow.cn_ratio !== null ? `, C/N ${lRow.cn_ratio.toFixed(2)}` : ''})
-                                            </>
-                                          )}
+                                          여러 핵심 지표에 공통으로 영향을 준 주원인은 7주 전 기준 대비{' '}
+                                          <strong className="text-[#0f172a]">&apos;{topCommon.label}&apos;</strong>이{' '}
+                                          <strong className="text-[#0f172a]">{tcDir.label}</strong> 상태였던 점입니다.
                                         </>
                                       ) : (
-                                        '7주 전 4.2 조향 이력은 미기록 상태이며'
+                                        <>
+                                          핵심 병목 지표와 연결된 주원인 변수는{' '}
+                                          <strong className="text-[#0f172a]">&apos;{topMicro?.label ?? '-'}&apos;</strong>입니다.
+                                        </>
                                       )}
-                                      {diagTargetRow?.steering_stage
-                                        ? `, 당해주차 조향 단계는 ${diagTargetRow.steering_stage}입니다. `
-                                        : '입니다. '}
-                                      즉, <strong className="text-[#0f172a]">7주 전({diagResults.lagWeek}주차)의 공통 원천 환경 편차와 당시 조향 밸런스</strong>가 누적되어 현재{' '}
-                                      <strong className="text-[#0f172a]">{currentDiagWeek}주차</strong>의{' '}
-                                      <strong className="text-[#0f172a]">{diagResults.topFactor.label}</strong> 등 생리적 부하 및 수확량 스윙을 유발한{' '}
-                                      <strong className="text-[#0f172a]">근본 원인(Root Cause)</strong>으로 작용했습니다.
-                                    </span>
-                                  </p>
+                                      {topMicro && tmDir && (
+                                        <>
+                                          {' '}아울러 최상위 병목과 직접 맞물린{' '}
+                                          <strong className="text-[#0f172a]">&apos;{topMicro.label}&apos;</strong> 역시{' '}
+                                          <strong className="text-[#0f172a]">{tmDir.label}</strong> 흐름을 보였습니다.
+                                        </>
+                                      )}
+                                    </p>
+                                  </div>
+                                  <div>
+                                    <div className="font-bold text-[#1d4ed8] mb-0.5">
+                                      ② 7주 전 원인 흐름 ({diagResults.lagWeek}주차 → {currentDiagWeek}주차)
+                                    </div>
+                                    <p>
+                                      7주 전(<strong className="text-[#0f172a]">{diagResults.lagWeek}주차</strong>) 일일 광량은 기준 대비 {lagDliWord} 수준(
+                                      <code className="font-mono-num">{lRow.dli_daily.toFixed(1)}</code>, 편차{' '}
+                                      <code className="font-mono-num">
+                                        {lagDliDiff >= 0 ? '+' : ''}
+                                        {lagDliDiff.toFixed(1)}
+                                      </code>
+                                      )에서 이번 주 <code className="font-mono-num">{currDliVal.toFixed(1)}</code>(편차{' '}
+                                      <code className="font-mono-num">
+                                        {currDliDiff >= 0 ? '+' : ''}
+                                        {currDliDiff.toFixed(1)}
+                                      </code>
+                                      )로 {currDliWord}. 평균온도는 7주 전{' '}
+                                      <code className="font-mono-num">{lRow.t_mean.toFixed(1)}°C</code>(기준 대비{' '}
+                                      <code className="font-mono-num">
+                                        {lagTDiff >= 0 ? '+' : ''}
+                                        {lagTDiff.toFixed(1)}°C
+                                      </code>
+                                      )에서 이번 주 <code className="font-mono-num">{currTVal.toFixed(1)}°C</code>(기준 대비{' '}
+                                      <code className="font-mono-num">
+                                        {currTDiff >= 0 ? '+' : ''}
+                                        {currTDiff.toFixed(1)}°C
+                                      </code>
+                                      )로 움직였습니다.
+                                    </p>
+                                    <p className="mt-1">
+                                      {lRow.steering_stage && diagTargetRow?.steering_stage ? (
+                                        <>
+                                          생육 조향은 7주 전{' '}
+                                          <strong className="text-[#0f172a]">
+                                            {diagResults.stagePlainLabel(lRow.steering_stage)}
+                                          </strong>
+                                          에서 이번 주{' '}
+                                          <strong className="text-[#0f172a]">
+                                            {diagResults.stagePlainLabel(diagTargetRow.steering_stage)}
+                                          </strong>
+                                          으로 전환되었으며, 당시 누적된 생육 밸런스 변화가 7주간 과실 비대 시차를 거쳐 이번 주 수확량 출렁임으로 이어졌습니다.
+                                        </>
+                                      ) : lRow.steering_stage ? (
+                                        <>
+                                          7주 전 조향 단계는{' '}
+                                          <strong className="text-[#0f172a]">
+                                            {diagResults.stagePlainLabel(lRow.steering_stage)}
+                                          </strong>
+                                          였으며, 당시 환경 편차와 초세 흐름이 7주 뒤 현재 수확량 변동으로 나타났습니다.
+                                        </>
+                                      ) : (
+                                        '7주 전 조향 기록은 남아 있지 않으나, 당시 누적된 광·온도 편차와 작물 균형 변화가 7주간의 과실 발달 시차를 거쳐 이번 주 수확량 변동으로 나타났습니다.'
+                                      )}
+                                    </p>
+                                  </div>
+                                  <div>
+                                    <div className="font-bold text-[#1d4ed8] mb-0.5">③ 현장 확인 포인트</div>
+                                    <ul className="list-disc pl-5 space-y-1">
+                                      {checkPoints.slice(0, 3).map((pt, i) => (
+                                        <li key={i}>{pt}</li>
+                                      ))}
+                                    </ul>
+                                  </div>
                                 </div>
                               </div>
                             );

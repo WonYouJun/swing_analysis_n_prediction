@@ -3142,6 +3142,72 @@ with tab6:
                                     return "-"
                                 return f"{val:.2f} {unit_str}".strip() if unit_str else f"{val:.2f}"
 
+                            def _fmt_delta_val(delta, unit_str: str) -> str:
+                                if delta is None:
+                                    return "-"
+                                return f"{delta:+.2f}{unit_str}" if unit_str in ("°C", "%") else (
+                                    f"{delta:+.2f} {unit_str}" if unit_str else f"{delta:+.2f}"
+                                )
+
+                            def _get_diag_ref_value(m_key: str, week_num: int):
+                                st_col = f"st_{m_key}"
+                                if not df_bench.empty and "week_no" in df_bench.columns and st_col in df_bench.columns:
+                                    b_sub = df_bench[df_bench["week_no"] == week_num]
+                                    if "zone_id" in df_bench.columns:
+                                        b_z = b_sub[b_sub["zone_id"] == selected_zone]
+                                        if not b_z.empty:
+                                            b_sub = b_z
+                                    if not b_sub.empty and pd.notna(b_sub[st_col].iloc[0]):
+                                        return float(b_sub[st_col].iloc[0]), "기준선"
+                                if m_key in zone_df.columns:
+                                    s_col = pd.to_numeric(zone_df[m_key], errors="coerce").dropna()
+                                    if not s_col.empty:
+                                        return float(s_col.mean()), "구역평균"
+                                return None, "기준선"
+
+                            FEATURE_DIRECTION_RULES = {
+                                "stem_diameter": (0.2, "굵어짐 (기준 초과 ▲ · 초세 과다·영양 성향)", "가늘어짐 (기준 미달 ▼ · 초세 약화·생식 성향)", "적정 굵기 (기준 부합 ●)"),
+                                "t_leaf": (0.3, "높음 (기준 초과 ▲ · 고온·증산 부하)", "낮음 (기준 미달 ▼ · 엽온 저하·증산 둔화)", "적정 엽온 (기준 부합 ●)"),
+                                "dli_daily": (0.8, "높음 (기준 초과 ▲ · 광량 충분·동화 증가)", "낮음 (기준 미달 ▼ · 일사 부족·광합성 저하)", "적정 광량 (기준 부합 ●)"),
+                                "rtr": (0.5, "높음 (기준 초과 ▲ · 광 대비 저온·생식 성향)", "낮음 (기준 미달 ▼ · 광 대비 고온·도장 우려)", "적정 광-온 비 (기준 부합 ●)"),
+                                "t_mean": (0.4, "높음 (기준 초과 ▲ · 고온·호흡 소모 증가)", "낮음 (기준 미달 ▼ · 저온·생육/대사 둔화)", "적정 온도 (기준 부합 ●)"),
+                                "t_day": (0.5, "높음 (기준 초과 ▲ · 주간 고온·열 부하)", "낮음 (기준 미달 ▼ · 주간 저온·광합성 둔화)", "적정 주간온도 (기준 부합 ●)"),
+                                "t_night": (0.4, "높음 (기준 초과 ▲ · 야간 고온·영양 성향)", "낮음 (기준 미달 ▼ · 야간 저온·전류 둔화)", "적정 야간온도 (기준 부합 ●)"),
+                                "vpd_mean": (0.08, "높음 (기준 초과 ▲ · 대기 건조·증산 부담)", "낮음 (기준 미달 ▼ · 다습·증산 정체)", "적정 VPD (기준 부합 ●)"),
+                                "vpd_max": (0.12, "높음 (기준 초과 ▲ · 한낮 건조·기공 닫힘 우려)", "낮음 (기준 미달 ▼ · 주간 다습·증산 부진)", "적정 최고 VPD (기준 부합 ●)"),
+                                "cwsi": (0.03, "높음 (기준 초과 ▲ · 수분 스트레스 상승)", "낮음 (기준 미달 ▼ · 수분 여력 양호)", "적정 수분 상태 (기준 부합 ●)"),
+                                "fruit_load": (2.0, "높음 (기준 초과 ▲ · 착과 과다·초세 부담)", "낮음 (기준 미달 ▼ · 착과 부족·영양 치우침)", "적정 착과량 (기준 부합 ●)"),
+                                "vwc": (1.5, "높음 (기준 초과 ▲ · 근권 과습·영양 성향)", "낮음 (기준 미달 ▼ · 배지 건조·생식 자극)", "적정 배지 수분 (기준 부합 ●)"),
+                                "drainage_rate": (2.0, "높음 (기준 초과 ▲ · 배액 과다·세척 증가)", "낮음 (기준 미달 ▼ · 배액 부족·염류 주의)", "적정 배액율 (기준 부합 ●)"),
+                            }
+
+                            def _describe_feature_direction(m_key: str, obs_val, ref_val):
+                                if obs_val is None or ref_val is None:
+                                    return "판정 불가 (-)", "flat", None
+                                delta = float(obs_val) - float(ref_val)
+                                tol, hi_txt, lo_txt, ok_txt = FEATURE_DIRECTION_RULES.get(
+                                    m_key,
+                                    (0.1, "높음 (기준 초과 ▲)", "낮음 (기준 미달 ▼)", "적정 수준 (기준 부합 ●)"),
+                                )
+                                if delta > tol:
+                                    return hi_txt, "high", delta
+                                if delta < -tol:
+                                    return lo_txt, "low", delta
+                                return ok_txt, "flat", delta
+
+                            def _stage_plain_label(stage_val) -> str:
+                                if pd.isna(stage_val):
+                                    return "미기록"
+                                s = str(stage_val).strip().upper()
+                                mapping = {
+                                    "STANDBY": "균형 유지(STANDBY)",
+                                    "VEG_1": "초기 영양생장 보강(VEG_1)",
+                                    "VEG_2": "강한 영양생장 유도(VEG_2)",
+                                    "GEN_1": "초기 생식생장 전환(GEN_1)",
+                                    "GEN_2": "강한 생식생장 유도(GEN_2)",
+                                }
+                                return mapping.get(s, s if s not in ("", "NONE", "NAN") else "미기록")
+
                             micro_by_factor = {}
                             if has_significant_factor:
                                 for sf_rec in sig_candidates:
@@ -3271,33 +3337,68 @@ with tab6:
                             with res_col2:
                                 top_micro_name = ""
                                 top_micro_r = 0.0
+                                top_micro_key = ""
                                 if has_significant_factor and best_rec is not None:
                                     top_factor_micro = micro_by_factor.get(best_rec["var_key"], [])
                                     if top_factor_micro:
                                         best_micro = max(top_factor_micro, key=lambda rec: rec["abs_r"])
                                         top_micro_name = best_micro["원천 센서 설명"]
                                         top_micro_r = best_micro["r"]
+                                        top_micro_key = best_micro["var_key"]
 
                                     st.markdown(
-                                        f'<div class="sf-group-label">[2단계 요약] 인자별 매핑 원천 피처 최상위 매칭 ({len(sig_candidates)}개 전체 연산 완료)</div>',
+                                        f'<div class="sf-group-label">[2단계 요약] 인자별 매핑 원천 피처 최상위 매칭 · 기준 대비 방향 ({len(sig_candidates)}개)</div>',
                                         unsafe_allow_html=True,
                                     )
                                     summary_rows = []
                                     for idx, sf_rec in enumerate(sig_candidates):
                                         sf_micros = micro_by_factor.get(sf_rec["var_key"], [])
                                         best_m = max(sf_micros, key=lambda rec: rec["abs_r"]) if sf_micros else None
+                                        if best_m is not None:
+                                            bm_key = best_m["var_key"]
+                                            bm_unit = best_m["unit"]
+                                            lag_obs_v = (
+                                                float(l_row_first[bm_key])
+                                                if l_row_first is not None and bm_key in l_row_first.index and pd.notna(l_row_first.get(bm_key))
+                                                else None
+                                            )
+                                            curr_obs_v = (
+                                                float(target_row[bm_key])
+                                                if bm_key in target_row.index and pd.notna(target_row.get(bm_key))
+                                                else None
+                                            )
+                                            lag_ref_v, _ = _get_diag_ref_value(bm_key, lag_week)
+                                            curr_ref_v, _ = _get_diag_ref_value(bm_key, selected_week)
+                                            dir_label, _, lag_delta = _describe_feature_direction(
+                                                bm_key,
+                                                lag_obs_v if lag_obs_v is not None else curr_obs_v,
+                                                lag_ref_v if lag_obs_v is not None else curr_ref_v,
+                                            )
+                                            curr_delta = (curr_obs_v - curr_ref_v) if (curr_obs_v is not None and curr_ref_v is not None) else None
+                                            lag_arrow = "▲" if (lag_delta is not None and lag_delta > 0) else ("▼" if (lag_delta is not None and lag_delta < 0) else "●")
+                                            curr_arrow = "▲" if (curr_delta is not None and curr_delta > 0) else ("▼" if (curr_delta is not None and curr_delta < 0) else "●")
+                                            if lag_week == selected_week:
+                                                delta_text = f"당해 {_fmt_delta_val(curr_delta, bm_unit)} ({curr_arrow})" if curr_delta is not None else "-"
+                                            else:
+                                                t7_part = f"7주 전 {_fmt_delta_val(lag_delta, bm_unit)} {lag_arrow}" if lag_delta is not None else "7주 전 -"
+                                                t0_part = f"당해 {_fmt_delta_val(curr_delta, bm_unit)} {curr_arrow}" if curr_delta is not None else "당해 -"
+                                                delta_text = f"{t7_part} · {t0_part}"
+                                        else:
+                                            dir_label = "-"
+                                            delta_text = "-"
+
                                         summary_rows.append({
-                                            "1단계 유의미 인자": f"#{idx + 1} {sf_rec['핵심 인자 설명']}",
-                                            "Macro (r)": round(sf_rec["_r"], 4),
-                                            "최대 상관 매핑 피처": best_m["원천 센서 설명"] if best_m else "-",
-                                            "Micro (r / p)": (
-                                                f"{best_m['r']:.4f} (p={best_m['p_val']:.4f})"
+                                            "1단계 인자": f"#{idx + 1} {sf_rec['핵심 인자 설명']}",
+                                            "최대 상관 피처 (r)": (
+                                                f"{best_m['원천 센서 설명']} (r={best_m['r']:+.3f})"
                                                 if best_m else "-"
                                             ),
+                                            "기준 대비 방향 (7주 전 기준)": dir_label,
+                                            "기준 대비 편차 (t-7 · t)": delta_text,
                                         })
                                     st.dataframe(pd.DataFrame(summary_rows), use_container_width=True, hide_index=True)
                                     st.caption(
-                                        "각 1단계 인자의 생리적 특성에 매핑된 원천 피처만 선별 분석했습니다. 아래 교차 매트릭스와 상세 표에서 전체 결과를 비교할 수 있습니다."
+                                        "방향성(▲ 초과 / ▼ 미달)은 해당 주차 9S-9P 기준선(미제공 시 구역 평균) 대비 7주 전(t-7) 관측값 기준으로 판정했습니다."
                                     )
                                 else:
                                     st.markdown('<div class="sf-group-label">[2단계] Micro 원인 추적 (실행 보류)</div>', unsafe_allow_html=True)
@@ -3455,48 +3556,125 @@ with tab6:
                                     l_row = l_row_first
                                     lag_stage = l_row.get("steering_stage")
                                     has_lag_stage = pd.notna(lag_stage) and str(lag_stage).strip() not in ("", "None", "nan")
-                                    lag_gbi = l_row.get("gbi_score")
-                                    lag_cn = l_row.get("cn_ratio")
                                     curr_stage = target_row.get("steering_stage")
                                     has_curr_stage = pd.notna(curr_stage) and str(curr_stage).strip() not in ("", "None", "nan")
-                                    steer_trace_note = (
-                                        f"7주 전 조향 상태는 <code>{str(lag_stage).strip()}</code>"
-                                        + (f"(GBI <code>{float(lag_gbi):+.3f}</code>" if pd.notna(lag_gbi) else "(")
-                                        + (f", C/N <code>{float(lag_cn):.2f}</code>)" if pd.notna(lag_cn) else ")")
-                                        if has_lag_stage
-                                        else "7주 전 4.2 조향 이력은 미기록 상태이며"
+
+                                    swing_v = target_row.get("swing_index")
+                                    swing_txt = (
+                                        f" (수확량 스윙 {float(swing_v):+.1f}%)"
+                                        if pd.notna(swing_v) else ""
                                     )
-                                    curr_steer_note = (
-                                        f", 당해주차 조향 단계는 <code>{str(curr_stage).strip()}</code>입니다."
-                                        if has_curr_stage
-                                        else "입니다."
-                                    )
+
                                     top_common_item = common_micro_summary[0] if common_micro_summary else None
-                                    common_trace_part = (
-                                        f"공통 핵심 원천 피처: <strong>{top_common_item['label']}</strong>"
-                                        f"(유의 <code>{top_common_item['affected_count']}/{top_common_item['mapped_count']}</code>, 평균 <code>|r| = {top_common_item['avg_abs_r']:.4f}</code>)"
-                                        + (
-                                            f" · 최상위 인자 기준 최대 상관 변수: <strong>{top_micro_name}</strong>(<code>r = {top_micro_r:.4f}</code>)"
-                                            if top_micro_name and top_micro_name != top_common_item["label"]
-                                            else ""
+                                    if top_common_item is not None:
+                                        tc_key = top_common_item["var_key"]
+                                        tc_ref_lag, _ = _get_diag_ref_value(tc_key, lag_week)
+                                        tc_dir_txt, tc_state, _ = _describe_feature_direction(
+                                            tc_key, top_common_item["lag_val"], tc_ref_lag
                                         )
-                                        if top_common_item is not None
-                                        else f"최대 상관 원천 변수: <strong>{top_micro_name}</strong>, <code>r = {top_micro_r:.4f}</code>"
-                                    )
+                                        common_summary_sentence = (
+                                            f"여러 핵심 지표에 공통으로 영향을 준 주원인은 7주 전 기준 대비 "
+                                            f"<strong>'{top_common_item['label']}'</strong>이 <strong>{tc_dir_txt}</strong> 상태였던 점입니다."
+                                        )
+                                    else:
+                                        tc_key = ""
+                                        tc_state = "flat"
+                                        common_summary_sentence = (
+                                            f"핵심 병목 지표와 연결된 주원인 변수는 <strong>'{top_micro_name}'</strong>입니다."
+                                        )
+
+                                    extra_micro_sentence = ""
+                                    if top_micro_key and top_micro_key != tc_key:
+                                        tm_lag_v = (
+                                            float(l_row[top_micro_key])
+                                            if top_micro_key in l_row.index and pd.notna(l_row.get(top_micro_key))
+                                            else None
+                                        )
+                                        tm_ref_v, _ = _get_diag_ref_value(top_micro_key, lag_week)
+                                        tm_dir_txt, tm_state, _ = _describe_feature_direction(top_micro_key, tm_lag_v, tm_ref_v)
+                                        extra_micro_sentence = (
+                                            f" 아울러 최상위 병목과 직접 맞물린 <strong>'{top_micro_name}'</strong> 역시 "
+                                            f"<strong>{tm_dir_txt}</strong> 흐름을 보였습니다."
+                                        )
+                                    else:
+                                        tm_state = tc_state
+
+                                    lag_dli_v = float(l_row["dli_daily"])
+                                    curr_dli_v = float(current_dli)
+                                    lag_dli_ref, _ = _get_diag_ref_value("dli_daily", lag_week)
+                                    curr_dli_ref, _ = _get_diag_ref_value("dli_daily", selected_week)
+                                    lag_dli_diff = (lag_dli_v - lag_dli_ref) if lag_dli_ref is not None else 0.0
+                                    curr_dli_diff = (curr_dli_v - curr_dli_ref) if curr_dli_ref is not None else 0.0
+                                    lag_dli_word = "충분했던" if lag_dli_diff > 0.8 else ("부족했던" if lag_dli_diff < -0.8 else "적정했던")
+                                    curr_dli_word = "높아졌습니다" if curr_dli_diff > 0.8 else ("부족한 상태입니다" if curr_dli_diff < -0.8 else "안정 수준을 회복했습니다")
+
+                                    lag_t_v = float(l_row["t_mean"])
+                                    curr_t_v = float(target_row["t_mean"])
+                                    lag_t_ref, _ = _get_diag_ref_value("t_mean", lag_week)
+                                    curr_t_ref, _ = _get_diag_ref_value("t_mean", selected_week)
+                                    lag_t_diff = (lag_t_v - lag_t_ref) if lag_t_ref is not None else 0.0
+                                    curr_t_diff = (curr_t_v - curr_t_ref) if curr_t_ref is not None else 0.0
+
+                                    if has_lag_stage and has_curr_stage:
+                                        steer_flow_sentence = (
+                                            f"생육 조향은 7주 전 <strong>{_stage_plain_label(lag_stage)}</strong>에서 "
+                                            f"이번 주 <strong>{_stage_plain_label(curr_stage)}</strong>으로 전환되었으며, "
+                                            f"당시 누적된 생육 밸런스 변화가 7주간 과실 비대 시차를 거쳐 이번 주 수확량 출렁임으로 이어졌습니다."
+                                        )
+                                    elif has_lag_stage:
+                                        steer_flow_sentence = (
+                                            f"7주 전 조향 단계는 <strong>{_stage_plain_label(lag_stage)}</strong>였으며, "
+                                            f"당시 환경 편차와 초세 흐름이 7주 뒤 현재 수확량 변동으로 나타났습니다."
+                                        )
+                                    else:
+                                        steer_flow_sentence = (
+                                            "7주 전 조향 기록은 남아 있지 않으나, 당시 누적된 광·온도 편차와 작물 균형 변화가 "
+                                            "7주간의 과실 발달 시차를 거쳐 이번 주 수확량 변동으로 나타났습니다."
+                                        )
+
+                                    check_points = []
+                                    check_keys = {k for k in (tc_key, top_micro_key) if k}
+                                    if ("t_leaf" in check_keys or "t_day" in check_keys or "vpd_mean" in check_keys or "vpd_max" in check_keys) and (tc_state == "high" or tm_state == "high"):
+                                        check_points.append("한낮 엽온·건조 부하가 높았던 구간과 맞물리므로 차광 스크린 개도, 환기 시점, 오후 관수 전략을 점검하세요.")
+                                    if "stem_diameter" in check_keys:
+                                        if tc_state == "low" or tm_state == "low":
+                                            check_points.append("줄기가 가늘어지며 초세가 약화된 흐름이므로 착과 부담(적과)을 줄이고 야간온도·드라이백 강도를 완화해 초세를 보강하세요.")
+                                        elif tc_state == "high" or tm_state == "high":
+                                            check_points.append("줄기가 굵어지며 영양생장 쪽으로 치우친 흐름이므로 야간 드라이백 강화와 급액 EC 상향으로 생식 전환이 작동하는지 확인하세요.")
+                                    if "dli_daily" in check_keys or "rtr" in check_keys:
+                                        check_points.append("일사량 변화 대비 평균온도(RTR)가 지나치게 높거나 낮아 동화산물 호흡 손실이 커지지 않도록 주·야간 온도 차이를 점검하세요.")
+                                    if "vwc" in check_keys or "drainage_rate" in check_keys or "cwsi" in check_keys or "fruit_load" in check_keys:
+                                        check_points.append("근권 배지 수분(VWC)·배액율과 현재 착과량 균형이 맞는지 확인해 뿌리 부담(T/R 불균형)을 미리 완화해 주세요.")
+                                    if not check_points:
+                                        check_points.append("핵심 환경 편차가 확인된 주간에는 급액 EC·야간 드라이백·환기 설정을 기준선 근처로 부드럽게 복귀시켜 주세요.")
+                                    check_points.append("이번 주의 환경·조향 상태는 향후 6~8주 뒤 수확량으로 다시 돌아오므로, Tab 2에서 C/N 균형과 T/R 보호 작동 여부를 함께 점검해 주세요.")
+
+                                    bullets_html = "".join(f"<li>{pt}</li>" for pt in check_points[:3])
                                     st.markdown(
                                         f"""
                                         <div class="sf-insight-card">
-                                            <strong>💡 엔지니어링 인사이트 (7주 시차 리드타임 &amp; 4.2 조향 이력 대조 분석)</strong><br/>
-                                            현재 <strong>{selected_week}주차</strong> 수확량 스윙의 1단계 유의미 인자는 총 <strong>{len(sig_candidates)}개</strong>이며,
-                                            최상위 병목 인자는 <strong>[ {top_factor_name} ]</strong> (<code>r = {top_r:.4f}</code>)로 진단되었습니다.<br/>
-                                            이를 2단계 원천 센서 추적({common_trace_part} /
-                                            작물의 생리적 발달 시차인 7주 전(<strong>{lag_week}주차</strong>)) 데이터로 연결한 결과,
-                                            7주 전 일일 광량(<code>dli_daily</code>)은 <code>{l_row['dli_daily']:.2f}</code>,
-                                            평균온도(<code>t_mean</code>)는 <code>{l_row['t_mean']:.2f}</code>(당해주차 일일 광량 <code>{current_dli:.2f}</code>)로 나타났습니다.<br/>
-                                            또한 {steer_trace_note}{curr_steer_note}
-                                            즉, <strong>7주 전({lag_week}주차)의 공통 원천 환경 편차와 당시 조향 밸런스</strong>가 누적되어
-                                            현재 <strong>{selected_week}주차</strong>의 <strong>{top_factor_name}</strong> 등 생리적 부하 및 수확량 스윙을 유발한
-                                            <strong>근본 원인(Root Cause)</strong>으로 작용했습니다.
+                                            <div style="font-weight:800; font-size:0.95rem; color:#0f172a; margin-bottom:0.55rem;">
+                                                💡 현장 재배사 인사이트 (7주 시차 원인 추적 · {selected_week}주차)
+                                            </div>
+                                            <div style="margin-bottom:0.45rem;">
+                                                <strong style="color:#1d4ed8;">① 핵심 요약</strong><br/>
+                                                <strong>{selected_week}주차</strong> 수확량 변동{swing_txt}의 가장 큰 배경은 <strong>'{top_factor_name}'</strong> 변화이며,
+                                                {common_summary_sentence}{extra_micro_sentence}
+                                            </div>
+                                            <div style="margin-bottom:0.45rem;">
+                                                <strong style="color:#1d4ed8;">② 7주 전 원인 흐름 ({lag_week}주차 → {selected_week}주차)</strong><br/>
+                                                7주 전(<strong>{lag_week}주차</strong>) 일일 광량은 기준 대비 {lag_dli_word} 수준(<code>{lag_dli_v:.1f}</code>, 편차 <code>{lag_dli_diff:+.1f}</code>)에서
+                                                이번 주 <code>{curr_dli_v:.1f}</code>(편차 <code>{curr_dli_diff:+.1f}</code>)로 {curr_dli_word}.
+                                                평균온도는 7주 전 <code>{lag_t_v:.1f}°C</code>(기준 대비 <code>{lag_t_diff:+.1f}°C</code>)에서
+                                                이번 주 <code>{curr_t_v:.1f}°C</code>(기준 대비 <code>{curr_t_diff:+.1f}°C</code>)로 움직였습니다.<br/>
+                                                {steer_flow_sentence}
+                                            </div>
+                                            <div>
+                                                <strong style="color:#1d4ed8;">③ 현장 확인 포인트</strong>
+                                                <ul style="margin:0.25rem 0 0 1.1rem; padding:0; line-height:1.55;">
+                                                    {bullets_html}
+                                                </ul>
+                                            </div>
                                         </div>
                                         """,
                                         unsafe_allow_html=True,
