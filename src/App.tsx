@@ -914,22 +914,68 @@ export default function App() {
       Math.abs(cur.r) > Math.abs(best.r) ? cur : best
     );
 
-    const microMeta: ReadonlyArray<{
-      key: 'dli_daily' | 't_mean' | 'vpd_mean' | 'fruit_load' | 'vwc' | 'drainage_rate';
-      unit: string;
-    }> = [
+    type SourceFeatureKey =
+      | 'dli_daily'
+      | 'rtr'
+      | 't_mean'
+      | 't_day'
+      | 't_night'
+      | 'vpd_mean'
+      | 'vpd_max'
+      | 't_leaf'
+      | 'cwsi'
+      | 'fruit_load'
+      | 'stem_diameter'
+      | 'vwc'
+      | 'drainage_rate';
+
+    const SOURCE_FEATURE_META: ReadonlyArray<{ key: SourceFeatureKey; unit: string }> = [
       { key: 'dli_daily', unit: 'mol/m²/d' },
+      { key: 'rtr', unit: '' },
       { key: 't_mean', unit: '°C' },
+      { key: 't_day', unit: '°C' },
+      { key: 't_night', unit: '°C' },
       { key: 'vpd_mean', unit: 'kPa' },
+      { key: 'vpd_max', unit: 'kPa' },
+      { key: 't_leaf', unit: '°C' },
+      { key: 'cwsi', unit: '' },
       { key: 'fruit_load', unit: '개/m²' },
+      { key: 'stem_diameter', unit: 'mm' },
       { key: 'vwc', unit: '%' },
       { key: 'drainage_rate', unit: '%' },
     ];
+    const sourceUnitMap: Record<string, string> = Object.fromEntries(
+      SOURCE_FEATURE_META.map((item) => [item.key, item.unit])
+    );
+
+    const MACRO_TO_MICRO_FEATURES: Record<string, SourceFeatureKey[]> = {
+      x1_cum_dli_8w: ['dli_daily', 'rtr', 't_day'],
+      gdd_8w: ['t_mean', 't_day', 't_night', 'vpd_mean', 'rtr'],
+      cum_pn_8w: ['dli_daily', 'vpd_mean', 'vpd_max', 't_leaf', 'cwsi', 'rtr'],
+      tr_index: ['fruit_load', 'stem_diameter', 'vwc', 'drainage_rate', 'cwsi'],
+      fli: ['fruit_load', 'dli_daily', 'stem_diameter', 'rtr', 'cwsi'],
+      w_avg: ['fruit_load', 'dli_daily', 't_mean', 'vwc', 'cwsi'],
+    };
+
+    const MACRO_MICRO_GROUP_LABELS: Record<string, string> = {
+      x1_cum_dli_8w: '광·일사 관련 피처',
+      gdd_8w: '온도·대사 관련 피처',
+      cum_pn_8w: '광합성·기공/수분 스트레스 관련 피처',
+      tr_index: '지상부 부하 및 근권 수분·균형 관련 피처',
+      fli: '과일 부하·광량·체력 관련 피처',
+      w_avg: '동화산물 분배·과실 비대 관련 피처',
+    };
+
+    const hasValidFeatureCol = (key: SourceFeatureKey) =>
+      zoneRows.some((row) => {
+        const val = row[key];
+        return val !== null && val !== undefined && Number.isFinite(Number(val));
+      });
 
     const microByFactor: Record<
       string,
       Array<{
-        key: (typeof microMeta)[number]['key'];
+        key: SourceFeatureKey;
         label: string;
         unit: string;
         r: number;
@@ -942,7 +988,18 @@ export default function App() {
 
     for (const sf of sigCandidates) {
       const sfArr = zoneRows.map((r) => Number(r[sf.key as keyof SmartFarmRow] ?? 0));
-      microByFactor[sf.key] = microMeta.map(({ key, unit }) => {
+      const candidateKeys: SourceFeatureKey[] = MACRO_TO_MICRO_FEATURES[sf.key] ?? [
+        'dli_daily',
+        't_mean',
+        'vpd_mean',
+        'fruit_load',
+        'vwc',
+        'drainage_rate',
+      ];
+      // 실제 데이터에 존재하는 유효 컬럼만 자동 필터링
+      const validKeys = candidateKeys.filter((k) => hasValidFeatureCol(k));
+      microByFactor[sf.key] = validKeys.map((key) => {
+        const unit = sourceUnitMap[key] ?? '';
         const { r, pValue, n } = pearsonCorrelationWithPValue(
           zoneRows.map((row) => Number(row[key])),
           sfArr
@@ -965,20 +1022,32 @@ export default function App() {
     const lagWeek = Math.max(1, currentDiagWeek - 7);
     const lagRow = zoneRows.find((r) => r.week_no === lagWeek) ?? null;
 
+    const mappedKeySet = new Set<SourceFeatureKey>();
+    for (const sf of sigCandidates) {
+      for (const item of microByFactor[sf.key] ?? []) {
+        mappedKeySet.add(item.key);
+      }
+    }
+
     const commonMicroSummary = hasSignificantFactor
-      ? microMeta
+      ? SOURCE_FEATURE_META.filter(({ key }) => mappedKeySet.has(key))
           .map(({ key, unit }) => {
-            const items = sigCandidates.map((sf) => {
-              const found = microByFactor[sf.key].find((m) => m.key === key)!;
-              return { sf, found };
-            });
+            const items: Array<{
+              sf: (typeof sigCandidates)[number];
+              found: (typeof microByFactor)[string][number];
+            }> = [];
+            for (const sf of sigCandidates) {
+              const found = (microByFactor[sf.key] ?? []).find((m) => m.key === key);
+              if (found) items.push({ sf, found });
+            }
             const affected = items.filter((it) => it.found.isSignificant);
-            const avgAbsR =
-              items.reduce((sum, it) => sum + it.found.absR, 0) / Math.max(1, items.length);
+            const mappedCount = items.length;
+            const mappedAvgAbsR =
+              items.reduce((sum, it) => sum + it.found.absR, 0) / Math.max(1, mappedCount);
             const sigAvgAbsR =
               affected.length > 0
                 ? affected.reduce((sum, it) => sum + it.found.absR, 0) / affected.length
-                : null;
+                : mappedAvgAbsR;
             const lagVal = lagRow ? Number(lagRow[key]) : null;
             const currVal = diagTargetRow ? Number(diagTargetRow[key]) : null;
             return {
@@ -986,15 +1055,21 @@ export default function App() {
               label: FACTOR_LABELS[key] ?? key,
               unit,
               affectedCount: affected.length,
+              mappedCount,
               totalSig: sigCandidates.length,
               affectedLabels: affected.map((it) => it.sf.label),
-              avgAbsR,
-              sigAvgAbsR,
+              avgAbsR: sigAvgAbsR,
+              mappedAvgAbsR,
               lagVal: lagVal !== null && Number.isFinite(lagVal) ? lagVal : null,
               currVal: currVal !== null && Number.isFinite(currVal) ? currVal : null,
             };
           })
-          .sort((a, b) => b.affectedCount - a.affectedCount || b.avgAbsR - a.avgAbsR)
+          .sort(
+            (a, b) =>
+              b.affectedCount - a.affectedCount ||
+              b.avgAbsR - a.avgAbsR ||
+              b.mappedCount - a.mappedCount
+          )
       : [];
 
     const microCorr = topFactor ? microByFactor[topFactor.key] ?? [] : [];
@@ -1041,6 +1116,7 @@ export default function App() {
       maxObserved,
       microByFactor,
       commonMicroSummary,
+      macroMicroGroupLabels: MACRO_MICRO_GROUP_LABELS,
       microCorr,
       lagWeek,
       lagRow,
@@ -3469,7 +3545,7 @@ export default function App() {
                         {diagResults.hasSignificantFactor && diagResults.topFactor ? (
                           <div className="space-y-3">
                             <div className="bg-[#eff6ff] text-[#0f172a] px-3 py-2 rounded-lg text-xs font-bold">
-                              [2단계 요약] 유의미 인자별 최상위 원천 센서 매칭 ({diagResults.sigCandidates.length}개 전체 연산 완료)
+                              [2단계 요약] 인자별 매핑 원천 피처 최상위 매칭 ({diagResults.sigCandidates.length}개 전체 연산 완료)
                             </div>
                             <div className="overflow-x-auto border border-[#e2e8f0] rounded-xl">
                               <table className="w-full text-xs">
@@ -3477,7 +3553,7 @@ export default function App() {
                                   <tr>
                                     <th className="px-3 py-2 text-left font-bold">1단계 유의미 인자</th>
                                     <th className="px-3 py-2 text-right font-bold">Macro (r)</th>
-                                    <th className="px-3 py-2 text-left font-bold">최대 상관 원천 센서</th>
+                                    <th className="px-3 py-2 text-left font-bold">최대 상관 매핑 피처</th>
                                     <th className="px-3 py-2 text-right font-bold">Micro (r / p)</th>
                                   </tr>
                                 </thead>
@@ -3510,7 +3586,7 @@ export default function App() {
                               </table>
                             </div>
                             <p className="text-[11px] text-[#475569] px-1">
-                              아래 교차 비교 매트릭스와 인자별 전체 펼침 상세 표에서 모든 원천 센서 상관계수를 한눈에 비교할 수 있습니다.
+                              각 1단계 인자의 생리적 특성에 매핑된 원천 피처만 선별 분석했습니다. 아래 교차 매트릭스와 상세 표에서 전체 결과를 비교할 수 있습니다.
                             </p>
                           </div>
                         ) : (
@@ -3534,15 +3610,15 @@ export default function App() {
                         )}
                       </div>
 
-                      {/* Stage 2 Cross-Comparison Matrix (Source Sensor x All Significant Stage-1 Factors) */}
+                      {/* Stage 2 Cross-Comparison Matrix (Mapped Source Features x All Significant Stage-1 Factors) */}
                       {diagResults.hasSignificantFactor && diagResults.commonMicroSummary.length > 0 && (
                         <div className="space-y-3 pt-2">
                           <div className="bg-[#eff6ff] text-[#0f172a] px-3.5 py-2.5 rounded-lg text-xs font-bold flex flex-wrap items-center justify-between gap-2 border border-[#bfdbfe]">
                             <span>
-                              [2단계 교차 매트릭스] 원천 센서 × 1단계 유의미 인자 전체 가로 비교 ({diagResults.sigCandidates.length}종)
+                              [2단계 교차 매트릭스] 매핑 원천 피처 × 1단계 유의미 인자 전체 가로 비교 ({diagResults.sigCandidates.length}종)
                             </span>
                             <span className="text-[11px] font-semibold text-[#1d4ed8]">
-                              셀 표기: 상관계수 r · p-value · 유의성(✅ |r|≥{rThreshold.toFixed(2)} &amp; p&lt;{pThreshold.toFixed(2)})
+                              셀 표기: ✅/⚪ 상관계수 r · p-value · — (비매핑)
                             </span>
                           </div>
                           <div className="overflow-x-auto border border-[#e2e8f0] rounded-xl">
@@ -3550,7 +3626,7 @@ export default function App() {
                               <thead className="bg-[#f1f5f9] text-[#0f172a]">
                                 <tr>
                                   <th className="px-3 py-2 text-left font-bold whitespace-nowrap">
-                                    원천 센서 설명
+                                    원천 피처 설명
                                   </th>
                                   {diagResults.sigCandidates.map((sf, idx) => (
                                     <th key={sf.key} className="px-3 py-2 text-center font-bold min-w-[140px]">
@@ -3561,7 +3637,7 @@ export default function App() {
                                     </th>
                                   ))}
                                   <th className="px-3 py-2 text-center font-bold whitespace-nowrap">
-                                    유의 인자 수
+                                    유의 / 매핑 (전체)
                                   </th>
                                 </tr>
                               </thead>
@@ -3580,8 +3656,8 @@ export default function App() {
                                       );
                                       if (!cell) {
                                         return (
-                                          <td key={sf.key} className="px-3 py-2 text-center text-[#64748b]">
-                                            -
+                                          <td key={sf.key} className="px-3 py-2 text-center text-[11px] text-[#94a3b8]">
+                                            — (비매핑)
                                           </td>
                                         );
                                       }
@@ -3607,8 +3683,13 @@ export default function App() {
                                         </td>
                                       );
                                     })}
-                                    <td className="px-3 py-2 text-center font-mono-num font-bold text-[#1d4ed8] whitespace-nowrap">
-                                      {sensorRow.affectedCount} / {sensorRow.totalSig}
+                                    <td className="px-3 py-2 text-center font-mono-num whitespace-nowrap">
+                                      <span className="font-bold text-[#1d4ed8]">
+                                        {sensorRow.affectedCount} / {sensorRow.mappedCount}
+                                      </span>{' '}
+                                      <span className="text-[10px] text-[#64748b]">
+                                        (전체 {sensorRow.totalSig})
+                                      </span>
                                     </td>
                                   </tr>
                                 ))}
@@ -3618,41 +3699,48 @@ export default function App() {
                         </div>
                       )}
 
-                      {/* Stage 2 All Significant Factors Expanded Details */}
+                      {/* Stage 2 All Significant Factors Expanded Details (Factor-Specific Mapped Features) */}
                       {diagResults.hasSignificantFactor && diagResults.sigCandidates.length > 0 && (
                         <div className="space-y-3 pt-2">
                           <div className="bg-[#eff6ff] text-[#0f172a] px-3.5 py-2.5 rounded-lg text-xs font-bold flex flex-wrap items-center justify-between gap-2 border border-[#bfdbfe]">
                             <span>
-                              [2단계 전체 상세] 1단계 유의미 인자별 원천 센서 상관분석 전체 ({diagResults.sigCandidates.length}종 모두 펼침)
+                              [2단계 전체 상세] 1단계 유의미 인자별 매핑 원천 피처 상관분석 전체 ({diagResults.sigCandidates.length}종 모두 펼침)
                             </span>
                             <span className="text-[11px] font-semibold text-[#1d4ed8]">
-                              모든 유의미 인자의 원천 센서별 r · p-value · 유의성 동시 표시
+                              인자별 산출 공식·생리 특성 기반 매핑 피처 r · p-value · 유의성
                             </span>
                           </div>
                           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                             {diagResults.sigCandidates.map((sf, idx) => {
                               const detailList = diagResults.microByFactor[sf.key] ?? [];
+                              const groupLabel =
+                                diagResults.macroMicroGroupLabels[sf.key] ?? '연관 원천 피처';
                               return (
                                 <div
                                   key={sf.key}
                                   className="border border-[#cbd5e1] rounded-xl overflow-hidden bg-white"
                                 >
-                                  <div className="bg-[#f8fafc] border-b border-[#e2e8f0] px-3.5 py-2 flex flex-wrap items-center justify-between gap-2">
-                                    <span className="text-xs font-bold text-[#0f172a]">
-                                      #{idx + 1} {sf.label}{' '}
-                                      <span className="font-mono-num text-[11px] text-[#64748b]">
-                                        ({sf.key})
+                                  <div className="bg-[#f8fafc] border-b border-[#e2e8f0] px-3.5 py-2 space-y-0.5">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                      <span className="text-xs font-bold text-[#0f172a]">
+                                        #{idx + 1} {sf.label}{' '}
+                                        <span className="font-mono-num text-[11px] text-[#64748b]">
+                                          ({sf.key})
+                                        </span>
                                       </span>
-                                    </span>
-                                    <span className="text-[11px] font-mono-num font-semibold text-[#1d4ed8]">
-                                      1단계 r = {sf.r.toFixed(4)} · p = {sf.pValue.toFixed(4)}
-                                    </span>
+                                      <span className="text-[11px] font-mono-num font-semibold text-[#1d4ed8]">
+                                        1단계 r = {sf.r.toFixed(4)} · p = {sf.pValue.toFixed(4)}
+                                      </span>
+                                    </div>
+                                    <div className="text-[11px] text-[#475569]">
+                                      매핑 기준: <strong className="text-[#0f172a]">{groupLabel}</strong> ({detailList.length}개)
+                                    </div>
                                   </div>
                                   <div className="overflow-x-auto">
                                     <table className="w-full text-xs">
                                       <thead className="bg-[#f1f5f9] text-[#0f172a]">
                                         <tr>
-                                          <th className="px-3 py-1.5 text-left font-bold">원천 센서 설명</th>
+                                          <th className="px-3 py-1.5 text-left font-bold">매핑 원천 피처</th>
                                           <th className="px-3 py-1.5 text-right font-bold">r</th>
                                           <th className="px-3 py-1.5 text-right font-bold">p-value</th>
                                           <th className="px-3 py-1.5 text-center font-bold">유의성</th>
@@ -3669,7 +3757,10 @@ export default function App() {
                                             }
                                           >
                                             <td className="px-3 py-1.5 text-left text-[#0f172a]">
-                                              {item.label}
+                                              {item.label}{' '}
+                                              <span className="text-[10px] text-[#64748b] font-mono-num">
+                                                ({item.key})
+                                              </span>
                                             </td>
                                             <td className="px-3 py-1.5 text-right font-mono-num">
                                               {item.r.toFixed(4)}
@@ -3700,13 +3791,16 @@ export default function App() {
                       {diagResults.hasSignificantFactor && diagResults.commonMicroSummary.length > 0 && (
                         (() => {
                           const commonList = diagResults.commonMicroSummary;
-                          const topCommon = commonList[0];
                           const strongCommons = commonList.filter((c) => c.affectedCount > 0);
+                          const synthesisRows = strongCommons.length > 0 ? strongCommons : commonList;
+                          const topCommon = commonList[0];
+                          const fmtValUnit = (v: number | null, u: string) =>
+                            v === null ? '-' : u ? `${v.toFixed(2)} ${u}` : v.toFixed(2);
                           return (
                             <div className="space-y-3 pt-2">
                               <div className="bg-[#eff6ff] text-[#0f172a] px-3.5 py-2.5 rounded-lg text-xs font-bold flex flex-wrap items-center justify-between gap-2 border border-[#bfdbfe]">
                                 <span>
-                                  [2단계 종합] 공통 원인 원천 센서 종합 분석 (1단계 유의미 인자 {diagResults.sigCandidates.length}종 통합 집계)
+                                  [2단계 종합] 공통 원인 원천 센서 종합 분석 (매핑 피처 중 유의미 {strongCommons.length}종 집계)
                                 </span>
                                 <span className="text-[11px] font-semibold text-[#1d4ed8]">
                                   기준 시차: {diagResults.lagWeek}주차 (t-7) 관측값 대조
@@ -3716,8 +3810,8 @@ export default function App() {
                                 <table className="w-full text-xs">
                                   <thead className="bg-[#f1f5f9] text-[#0f172a]">
                                     <tr>
-                                      <th className="px-3 py-2 text-left font-bold">원천 센서 설명</th>
-                                      <th className="px-3 py-2 text-center font-bold">영향 인자 수 (유의/전체)</th>
+                                      <th className="px-3 py-2 text-left font-bold">원천 피처 설명</th>
+                                      <th className="px-3 py-2 text-center font-bold">영향 인자 수 (유의/매핑)</th>
                                       <th className="px-3 py-2 text-left font-bold">영향 받은 1단계 유의미 인자</th>
                                       <th className="px-3 py-2 text-right font-bold">평균 상관계수 |r|</th>
                                       <th className="px-3 py-2 text-right font-bold">7주 전(t-7) 실제 관측값</th>
@@ -3725,7 +3819,7 @@ export default function App() {
                                     </tr>
                                   </thead>
                                   <tbody className="divide-y divide-[#f1f5f9] tabular-nums">
-                                    {commonList.map((row, idx) => (
+                                    {synthesisRows.map((row, idx) => (
                                       <tr
                                         key={row.key}
                                         className={
@@ -3739,8 +3833,13 @@ export default function App() {
                                         <td className="px-3 py-2 text-left text-[#0f172a]">
                                           {row.label} <span className="text-[11px] text-[#64748b] font-mono-num">({row.key})</span>
                                         </td>
-                                        <td className="px-3 py-2 text-center font-mono-num font-bold text-[#1d4ed8]">
-                                          {row.affectedCount} / {row.totalSig}
+                                        <td className="px-3 py-2 text-center font-mono-num whitespace-nowrap">
+                                          <span className="font-bold text-[#1d4ed8]">
+                                            {row.affectedCount} / {row.mappedCount}
+                                          </span>{' '}
+                                          <span className="text-[10px] text-[#64748b]">
+                                            (전체 {row.totalSig})
+                                          </span>
                                         </td>
                                         <td className="px-3 py-2 text-left text-[#334155]">
                                           {row.affectedLabels.length > 0 ? row.affectedLabels.join(', ') : '-'}
@@ -3749,10 +3848,10 @@ export default function App() {
                                           {row.avgAbsR.toFixed(4)}
                                         </td>
                                         <td className="px-3 py-2 text-right font-mono-num font-semibold text-[#0f172a]">
-                                          {row.lagVal !== null ? `${row.lagVal.toFixed(2)} ${row.unit}` : '-'}
+                                          {fmtValUnit(row.lagVal, row.unit)}
                                         </td>
                                         <td className="px-3 py-2 text-right font-mono-num text-[#475569]">
-                                          {row.currVal !== null ? `${row.currVal.toFixed(2)} ${row.unit}` : '-'}
+                                          {fmtValUnit(row.currVal, row.unit)}
                                         </td>
                                       </tr>
                                     ))}
@@ -3760,28 +3859,29 @@ export default function App() {
                                 </table>
                               </div>
                               <div className="bg-[#f8fafc] border border-[#bfdbfe] rounded-xl px-4 py-3 text-xs text-[#1e293b] leading-relaxed">
-                                <strong className="text-[#1d4ed8]">공통 원인 원천 센서 요약 인사이트:</strong>{' '}
+                                <strong className="text-[#1d4ed8]">공통 원인 원천 피처 요약 인사이트:</strong>{' '}
                                 {strongCommons.length > 0 ? (
                                   <>
-                                    1단계 유의미 인자 <strong>{diagResults.sigCandidates.length}종</strong> 전반에 가장 공통적으로 유의미하게 작용한 핵심 원천 센서는{' '}
-                                    <strong className="text-[#0f172a]">{topCommon.label}</strong>(
-                                    <code className="font-mono-num">{topCommon.affectedCount} / {topCommon.totalSig}</code>개 인자 영향, 평균{' '}
+                                    1단계 유의미 인자 <strong>{diagResults.sigCandidates.length}종</strong>별 매핑 피처 중 가장 핵심적으로 유의미하게 작용한 공통 원천 피처는{' '}
+                                    <strong className="text-[#0f172a]">{topCommon.label}</strong>(매핑{' '}
+                                    <code className="font-mono-num">{topCommon.mappedCount}</code>종 중{' '}
+                                    <code className="font-mono-num">{topCommon.affectedCount}</code>종 유의, 평균{' '}
                                     <code className="font-mono-num">|r| = {topCommon.avgAbsR.toFixed(4)}</code>
                                     {topCommon.lagVal !== null && (
                                       <>
                                         , 7주 전({diagResults.lagWeek}주차) 관측값{' '}
-                                        <code className="font-mono-num">{topCommon.lagVal.toFixed(2)} {topCommon.unit}</code>
+                                        <code className="font-mono-num">{fmtValUnit(topCommon.lagVal, topCommon.unit)}</code>
                                       </>
                                     )}
                                     )입니다.
                                     {strongCommons.length > 1 && (
                                       <>
-                                        {' '}추가 공통 영향 센서:{' '}
+                                        {' '}추가 공통 영향 피처:{' '}
                                         {strongCommons
                                           .slice(1, 3)
                                           .map(
                                             (c) =>
-                                              `${c.label}(${c.affectedCount}/${c.totalSig}, 평균 |r|=${c.avgAbsR.toFixed(4)}${c.lagVal !== null ? `, t-7=${c.lagVal.toFixed(2)} ${c.unit}` : ''})`
+                                              `${c.label}(${c.affectedCount}/${c.mappedCount}, 평균 |r|=${c.avgAbsR.toFixed(4)}${c.lagVal !== null ? `, t-7=${fmtValUnit(c.lagVal, c.unit)}` : ''})`
                                           )
                                           .join(' · ')}
                                         .
@@ -3790,11 +3890,11 @@ export default function App() {
                                   </>
                                 ) : (
                                   <>
-                                    1단계 유의미 인자 {diagResults.sigCandidates.length}종에 대해 설정된 임계 기준(
+                                    1단계 유의미 인자 {diagResults.sigCandidates.length}종에 매핑된 피처 중 설정된 임계 기준(
                                     <code className="font-mono-num">|r| ≥ {rThreshold.toFixed(2)}</code>,{' '}
-                                    <code className="font-mono-num">p &lt; {pThreshold.toFixed(2)}</code>)을 동시에 충족한 원천 센서는 없으나, 평균 상관계수 기준 최상위 원천 변수는{' '}
+                                    <code className="font-mono-num">p &lt; {pThreshold.toFixed(2)}</code>)을 충족한 피처는 없으나, 평균 상관계수 기준 최상위 매핑 피처는{' '}
                                     <strong>{topCommon.label}</strong>(평균 <code className="font-mono-num">|r| = {topCommon.avgAbsR.toFixed(4)}</code>
-                                    {topCommon.lagVal !== null ? `, t-7=${topCommon.lagVal.toFixed(2)} ${topCommon.unit}` : ''})입니다.
+                                    {topCommon.lagVal !== null ? `, t-7=${fmtValUnit(topCommon.lagVal, topCommon.unit)}` : ''})입니다.
                                   </>
                                 )}
                               </div>
@@ -3830,11 +3930,11 @@ export default function App() {
                                       (<code className="font-mono-num">r = {diagResults.topFactor.r.toFixed(4)}</code>)로 진단되었습니다.
                                     </span>
                                     <span className="block">
-                                      전체 유의미 인자 기준 2단계 공통 핵심 원천 센서는{' '}
+                                      전체 유의미 인자 매핑 기준 2단계 공통 핵심 원천 피처는{' '}
                                       {topCommon && (
                                         <>
-                                          <strong className="text-[#0f172a]">{topCommon.label}</strong>(영향{' '}
-                                          <code className="font-mono-num">{topCommon.affectedCount}/{topCommon.totalSig}</code>, 평균{' '}
+                                          <strong className="text-[#0f172a]">{topCommon.label}</strong>(유의{' '}
+                                          <code className="font-mono-num">{topCommon.affectedCount}/{topCommon.mappedCount}</code>, 평균{' '}
                                           <code className="font-mono-num">|r| = {topCommon.avgAbsR.toFixed(4)}</code>)
                                           {topMicro && topMicro.key !== topCommon.key
                                             ? ` · 최상위 인자 기준 최대 상관 변수: ${topMicro.label}(r = ${topMicro.r.toFixed(4)})`

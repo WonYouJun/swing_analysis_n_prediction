@@ -3103,20 +3103,58 @@ with tab6:
                             has_significant_factor = len(sig_candidates) > 0
                             best_rec = sig_candidates[0] if has_significant_factor else None
 
-                            micro_meta = [
+                            SOURCE_FEATURE_META = [
                                 ("dli_daily", "mol/m²/d"),
+                                ("rtr", ""),
                                 ("t_mean", "°C"),
+                                ("t_day", "°C"),
+                                ("t_night", "°C"),
                                 ("vpd_mean", "kPa"),
+                                ("vpd_max", "kPa"),
+                                ("t_leaf", "°C"),
+                                ("cwsi", ""),
                                 ("fruit_load", "개/m²"),
+                                ("stem_diameter", "mm"),
                                 ("vwc", "%"),
                                 ("drainage_rate", "%"),
                             ]
+                            SOURCE_UNIT_MAP = dict(SOURCE_FEATURE_META)
+
+                            MACRO_TO_MICRO_FEATURES = {
+                                "x1_cum_dli_8w": ["dli_daily", "rtr", "t_day"],
+                                "gdd_8w": ["t_mean", "t_day", "t_night", "vpd_mean", "rtr"],
+                                "cum_pn_8w": ["dli_daily", "vpd_mean", "vpd_max", "t_leaf", "cwsi", "rtr"],
+                                "tr_index": ["fruit_load", "stem_diameter", "vwc", "drainage_rate", "cwsi"],
+                                "fli": ["fruit_load", "dli_daily", "stem_diameter", "rtr", "cwsi"],
+                                "w_avg": ["fruit_load", "dli_daily", "t_mean", "vwc", "cwsi"],
+                            }
+                            MACRO_MICRO_GROUP_LABELS = {
+                                "x1_cum_dli_8w": "광·일사 관련 피처",
+                                "gdd_8w": "온도·대사 관련 피처",
+                                "cum_pn_8w": "광합성·기공/수분 스트레스 관련 피처",
+                                "tr_index": "지상부 부하 및 근권 수분·균형 관련 피처",
+                                "fli": "과일 부하·광량·체력 관련 피처",
+                                "w_avg": "동화산물 분배·과실 비대 관련 피처",
+                            }
+
+                            def _fmt_sensor_val(val, unit_str: str) -> str:
+                                if val is None:
+                                    return "-"
+                                return f"{val:.2f} {unit_str}".strip() if unit_str else f"{val:.2f}"
+
                             micro_by_factor = {}
                             if has_significant_factor:
                                 for sf_rec in sig_candidates:
                                     sf_key = sf_rec["var_key"]
+                                    candidate_keys = MACRO_TO_MICRO_FEATURES.get(
+                                        sf_key,
+                                        ["dli_daily", "t_mean", "vpd_mean", "fruit_load", "vwc", "drainage_rate"],
+                                    )
+                                    # 데이터프레임에 실제 존재하는 컬럼만 자동 필터링해 누락 컬럼 오류 방지
+                                    valid_keys = [k for k in candidate_keys if k in zone_df.columns]
                                     f_rows = []
-                                    for m_key, m_unit in micro_meta:
+                                    for m_key in valid_keys:
+                                        m_unit = SOURCE_UNIT_MAP.get(m_key, "")
                                         mr_val, mp_val, mn_val = calc_pearson_stats(zone_df[m_key], zone_df[sf_key])
                                         m_sig = (abs(mr_val) >= r_threshold) and (mp_val < p_threshold) and (mn_val >= 4)
                                         f_rows.append({
@@ -3138,23 +3176,44 @@ with tab6:
                             common_micro_summary = []
                             if has_significant_factor:
                                 total_sig_cnt = len(sig_candidates)
-                                for m_key, m_unit in micro_meta:
+                                mapped_key_set = {
+                                    it["var_key"]
+                                    for sf_rec in sig_candidates
+                                    for it in micro_by_factor.get(sf_rec["var_key"], [])
+                                }
+                                ordered_mapped_keys = [
+                                    m_key for m_key, _ in SOURCE_FEATURE_META if m_key in mapped_key_set
+                                ]
+                                for m_key in ordered_mapped_keys:
+                                    m_unit = SOURCE_UNIT_MAP.get(m_key, "")
                                     linked_items = []
                                     for sf_rec in sig_candidates:
                                         sf_key = sf_rec["var_key"]
-                                        m_item = next(it for it in micro_by_factor[sf_key] if it["var_key"] == m_key)
-                                        linked_items.append((sf_rec, m_item))
+                                        m_item = next(
+                                            (it for it in micro_by_factor.get(sf_key, []) if it["var_key"] == m_key),
+                                            None,
+                                        )
+                                        if m_item is not None:
+                                            linked_items.append((sf_rec, m_item))
+                                    if not linked_items:
+                                        continue
                                     affected_items = [(sf_rec, m_item) for sf_rec, m_item in linked_items if m_item["is_sig"]]
                                     affected_cnt = len(affected_items)
-                                    avg_abs_r = sum(m_item["abs_r"] for _, m_item in linked_items) / max(1, len(linked_items))
+                                    mapped_cnt = len(linked_items)
+                                    mapped_avg_abs_r = sum(m_item["abs_r"] for _, m_item in linked_items) / max(1, mapped_cnt)
+                                    sig_avg_abs_r = (
+                                        sum(m_item["abs_r"] for _, m_item in affected_items) / affected_cnt
+                                        if affected_cnt > 0
+                                        else mapped_avg_abs_r
+                                    )
                                     lag_obs = (
                                         float(l_row_first[m_key])
-                                        if l_row_first is not None and pd.notna(l_row_first.get(m_key))
+                                        if l_row_first is not None and m_key in l_row_first.index and pd.notna(l_row_first.get(m_key))
                                         else None
                                     )
                                     curr_obs = (
                                         float(target_row[m_key])
-                                        if pd.notna(target_row.get(m_key))
+                                        if m_key in target_row.index and pd.notna(target_row.get(m_key))
                                         else None
                                     )
                                     common_micro_summary.append({
@@ -3162,14 +3221,16 @@ with tab6:
                                         "label": FACTOR_LABELS.get(m_key, m_key),
                                         "unit": m_unit,
                                         "affected_count": affected_cnt,
+                                        "mapped_count": mapped_cnt,
                                         "total_sig": total_sig_cnt,
                                         "affected_labels": [sf_rec["핵심 인자 설명"] for sf_rec, _ in affected_items],
-                                        "avg_abs_r": avg_abs_r,
+                                        "avg_abs_r": sig_avg_abs_r,
+                                        "mapped_avg_abs_r": mapped_avg_abs_r,
                                         "lag_val": lag_obs,
                                         "curr_val": curr_obs,
                                     })
                                 common_micro_summary.sort(
-                                    key=lambda item: (item["affected_count"], item["avg_abs_r"]),
+                                    key=lambda item: (item["affected_count"], item["avg_abs_r"], item["mapped_count"]),
                                     reverse=True,
                                 )
 
@@ -3218,7 +3279,7 @@ with tab6:
                                         top_micro_r = best_micro["r"]
 
                                     st.markdown(
-                                        f'<div class="sf-group-label">[2단계 요약] 유의미 인자별 최상위 원천 센서 매칭 ({len(sig_candidates)}개 전체 연산 완료)</div>',
+                                        f'<div class="sf-group-label">[2단계 요약] 인자별 매핑 원천 피처 최상위 매칭 ({len(sig_candidates)}개 전체 연산 완료)</div>',
                                         unsafe_allow_html=True,
                                     )
                                     summary_rows = []
@@ -3228,7 +3289,7 @@ with tab6:
                                         summary_rows.append({
                                             "1단계 유의미 인자": f"#{idx + 1} {sf_rec['핵심 인자 설명']}",
                                             "Macro (r)": round(sf_rec["_r"], 4),
-                                            "최대 상관 원천 센서": best_m["원천 센서 설명"] if best_m else "-",
+                                            "최대 상관 매핑 피처": best_m["원천 센서 설명"] if best_m else "-",
                                             "Micro (r / p)": (
                                                 f"{best_m['r']:.4f} (p={best_m['p_val']:.4f})"
                                                 if best_m else "-"
@@ -3236,7 +3297,7 @@ with tab6:
                                         })
                                     st.dataframe(pd.DataFrame(summary_rows), use_container_width=True, hide_index=True)
                                     st.caption(
-                                        "아래 교차 비교 매트릭스와 인자별 전체 펼침 상세 표에서 모든 원천 센서 상관계수를 한눈에 비교할 수 있습니다."
+                                        "각 1단계 인자의 생리적 특성에 매핑된 원천 피처만 선별 분석했습니다. 아래 교차 매트릭스와 상세 표에서 전체 결과를 비교할 수 있습니다."
                                     )
                                 else:
                                     st.markdown('<div class="sf-group-label">[2단계] Micro 원인 추적 (실행 보류)</div>', unsafe_allow_html=True)
@@ -3250,7 +3311,7 @@ with tab6:
                             if has_significant_factor and best_rec is not None and common_micro_summary:
                                 st.markdown("<div style='height:0.5rem;'></div>", unsafe_allow_html=True)
                                 st.markdown(
-                                    f'<div class="sf-group-label">📊 [2단계 교차 매트릭스] 원천 센서 × 1단계 유의미 인자 전체 가로 비교 ({len(sig_candidates)}종 · ✅ |r|≥{r_threshold:.2f} &amp; p&lt;{p_threshold:.2f})</div>',
+                                    f'<div class="sf-group-label">📊 [2단계 교차 매트릭스] 매핑 원천 피처 × 1단계 유의미 인자 전체 가로 비교 ({len(sig_candidates)}종 · ✅ |r|≥{r_threshold:.2f} &amp; p&lt;{p_threshold:.2f})</div>',
                                     unsafe_allow_html=True,
                                 )
                                 matrix_rows = []
@@ -3261,7 +3322,7 @@ with tab6:
                                 for sensor_row in common_micro_summary:
                                     m_key = sensor_row["var_key"]
                                     row_dict = {
-                                        "원천 센서 설명": f"{sensor_row['label']} ({m_key})",
+                                        "원천 피처 설명": f"{sensor_row['label']} ({m_key})",
                                     }
                                     for sf_rec, col_name in zip(sig_candidates, factor_col_names):
                                         sf_micros = micro_by_factor.get(sf_rec["var_key"], [])
@@ -3270,20 +3331,25 @@ with tab6:
                                             badge = "✅" if cell["is_sig"] else "⚪"
                                             row_dict[col_name] = f"{badge} r={cell['r']:.4f} (p={cell['p_val']:.4f})"
                                         else:
-                                            row_dict[col_name] = "-"
-                                    row_dict["유의 인자 수"] = f"{sensor_row['affected_count']} / {sensor_row['total_sig']}"
+                                            row_dict[col_name] = "— (비매핑)"
+                                    row_dict["유의 인자 수 (유의/매핑)"] = (
+                                        f"{sensor_row['affected_count']} / {sensor_row['mapped_count']} (전체 {sensor_row['total_sig']})"
+                                    )
                                     matrix_rows.append(row_dict)
 
                                 matrix_df = pd.DataFrame(matrix_rows)
 
                                 def _highlight_matrix_col(col):
                                     if col.name in factor_col_names:
-                                        return [
-                                            "background-color: #eff6ff; color: #1d4ed8; font-weight: 600;"
-                                            if isinstance(v, str) and v.startswith("✅")
-                                            else ""
-                                            for v in col
-                                        ]
+                                        styles = []
+                                        for v in col:
+                                            if isinstance(v, str) and v.startswith("✅"):
+                                                styles.append("background-color: #eff6ff; color: #1d4ed8; font-weight: 600;")
+                                            elif isinstance(v, str) and v.startswith("—"):
+                                                styles.append("color: #94a3b8;")
+                                            else:
+                                                styles.append("")
+                                        return styles
                                     return ["" for _ in col]
 
                                 try:
@@ -3294,7 +3360,7 @@ with tab6:
 
                                 st.markdown("<div style='height:0.5rem;'></div>", unsafe_allow_html=True)
                                 st.markdown(
-                                    f'<div class="sf-group-label">🔍 [2단계 전체 상세] 1단계 유의미 인자별 원천 센서 상관분석 전체 ({len(sig_candidates)}종 모두 펼침)</div>',
+                                    f'<div class="sf-group-label">🔍 [2단계 전체 상세] 1단계 유의미 인자별 매핑 원천 피처 상관분석 전체 ({len(sig_candidates)}종 모두 펼침)</div>',
                                     unsafe_allow_html=True,
                                 )
                                 for row_start in range(0, len(sig_candidates), 2):
@@ -3306,18 +3372,20 @@ with tab6:
                                         sf_rec = sig_candidates[cand_idx]
                                         sf_key = sf_rec["var_key"]
                                         detail_rows = micro_by_factor.get(sf_key, [])
+                                        group_desc = MACRO_MICRO_GROUP_LABELS.get(sf_key, "연관 원천 피처")
                                         with detail_cols[col_idx]:
                                             with st.container(border=True):
                                                 st.markdown(
-                                                    f"<div style='display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.25rem;margin-bottom:0.4rem;'>"
+                                                    f"<div style='display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.25rem;margin-bottom:0.25rem;'>"
                                                     f"<strong style='color:#0f172a;font-size:0.88rem;'>#{cand_idx + 1} {sf_rec['핵심 인자 설명']} <span style='color:#64748b;font-weight:500;'>({sf_key})</span></strong>"
                                                     f"<span style='color:#1d4ed8;font-size:0.78rem;font-weight:600;'>1단계 r = {sf_rec['_r']:.4f} · p = {sf_rec['_p']:.4f}</span>"
-                                                    f"</div>",
+                                                    f"</div>"
+                                                    f"<div style='font-size:0.74rem;color:#475569;margin-bottom:0.45rem;'>매핑 기준: <strong>{group_desc}</strong> ({len(detail_rows)}개)</div>",
                                                     unsafe_allow_html=True,
                                                 )
                                                 factor_micro_df = pd.DataFrame([
                                                     {
-                                                        "원천 센서 설명": it["원천 센서 설명"],
+                                                        "매핑 원천 피처": f"{it['원천 센서 설명']} ({it['var_key']})",
                                                         "r": round(it["r"], 4),
                                                         "p-value": round(it["p_val"], 4),
                                                         "유의성": "✅ 유의미" if it["is_sig"] else "⚪ 미달",
@@ -3327,48 +3395,54 @@ with tab6:
                                                 st.dataframe(factor_micro_df, use_container_width=True, hide_index=True)
 
                             if has_significant_factor and common_micro_summary:
+                                strong_commons = [c for c in common_micro_summary if c["affected_count"] > 0]
+                                synthesis_rows = strong_commons if strong_commons else common_micro_summary
                                 st.markdown("<div style='height:0.5rem;'></div>", unsafe_allow_html=True)
                                 st.markdown(
-                                    f'<div class="sf-group-label">🧭 [2단계 종합] 공통 원인 원천 센서 종합 분석 (1단계 유의미 인자 {len(sig_candidates)}종 통합 · {lag_week}주차 t-7 관측값 대조)</div>',
+                                    f'<div class="sf-group-label">🧭 [2단계 종합] 공통 원인 원천 센서 종합 분석 (매핑 피처 중 유의미 {len(strong_commons)}종 집계 · {lag_week}주차 t-7 관측값 대조)</div>',
                                     unsafe_allow_html=True,
                                 )
                                 common_df = pd.DataFrame([
                                     {
-                                        "원천 센서 설명": f"{c['label']} ({c['var_key']})",
-                                        "영향 인자 수 (유의/전체)": f"{c['affected_count']} / {c['total_sig']}",
+                                        "원천 피처 설명": f"{c['label']} ({c['var_key']})",
+                                        "영향 인자 수 (유의/매핑)": f"{c['affected_count']} / {c['mapped_count']} (전체 {c['total_sig']})",
                                         "영향 받은 1단계 유의미 인자": ", ".join(c["affected_labels"]) if c["affected_labels"] else "-",
                                         "평균 상관계수 |r|": round(c["avg_abs_r"], 4),
-                                        "7주 전(t-7) 실제 관측값": f"{c['lag_val']:.2f} {c['unit']}" if c["lag_val"] is not None else "-",
-                                        "당해주차(t) 관측값": f"{c['curr_val']:.2f} {c['unit']}" if c["curr_val"] is not None else "-",
+                                        "7주 전(t-7) 실제 관측값": _fmt_sensor_val(c["lag_val"], c["unit"]),
+                                        "당해주차(t) 관측값": _fmt_sensor_val(c["curr_val"], c["unit"]),
                                     }
-                                    for c in common_micro_summary
+                                    for c in synthesis_rows
                                 ])
                                 st.dataframe(common_df, use_container_width=True, hide_index=True)
 
                                 top_common = common_micro_summary[0]
-                                strong_commons = [c for c in common_micro_summary if c["affected_count"] > 0]
                                 if strong_commons:
-                                    top_lag_str = f", 7주 전({lag_week}주차) 관측값 <code>{top_common['lag_val']:.2f} {top_common['unit']}</code>" if top_common["lag_val"] is not None else ""
+                                    top_lag_val_str = _fmt_sensor_val(top_common["lag_val"], top_common["unit"])
+                                    top_lag_str = f", 7주 전({lag_week}주차) 관측값 <code>{top_lag_val_str}</code>" if top_common["lag_val"] is not None else ""
                                     extra_str = ""
                                     if len(strong_commons) > 1:
                                         extra_parts = [
-                                            f"{c['label']}({c['affected_count']}/{c['total_sig']}, 평균 |r|={c['avg_abs_r']:.4f}"
-                                            + (f", t-7={c['lag_val']:.2f} {c['unit']}" if c["lag_val"] is not None else "")
+                                            f"{c['label']}({c['affected_count']}/{c['mapped_count']}, 평균 |r|={c['avg_abs_r']:.4f}"
+                                            + (f", t-7={_fmt_sensor_val(c['lag_val'], c['unit'])}" if c["lag_val"] is not None else "")
                                             + ")"
                                             for c in strong_commons[1:3]
                                         ]
-                                        extra_str = f" 추가 공통 영향 센서: {' · '.join(extra_parts)}."
+                                        extra_str = f" 추가 공통 영향 피처: {' · '.join(extra_parts)}."
                                     common_insight_html = (
-                                        f"<strong>공통 원인 원천 센서 요약 인사이트:</strong> 1단계 유의미 인자 <strong>{len(sig_candidates)}종</strong> 전반에 가장 공통적으로 유의미하게 작용한 핵심 원천 센서는 "
-                                        f"<strong>{top_common['label']}</strong>(<code>{top_common['affected_count']} / {top_common['total_sig']}</code>개 인자 영향, "
+                                        f"<strong>공통 원인 원천 피처 요약 인사이트:</strong> 1단계 유의미 인자 <strong>{len(sig_candidates)}종</strong>별 매핑 피처 중 "
+                                        f"가장 핵심적으로 유의미하게 작용한 공통 원천 피처는 <strong>{top_common['label']}</strong>"
+                                        f"(매핑 <code>{top_common['mapped_count']}</code>종 중 <code>{top_common['affected_count']}</code>종 유의, "
                                         f"평균 <code>|r| = {top_common['avg_abs_r']:.4f}</code>{top_lag_str})입니다.{extra_str}"
                                     )
                                 else:
-                                    top_lag_str = f", t-7={top_common['lag_val']:.2f} {top_common['unit']}" if top_common["lag_val"] is not None else ""
+                                    top_lag_str = (
+                                        f", t-7={_fmt_sensor_val(top_common['lag_val'], top_common['unit'])}"
+                                        if top_common["lag_val"] is not None else ""
+                                    )
                                     common_insight_html = (
-                                        f"<strong>공통 원인 원천 센서 요약 인사이트:</strong> 1단계 유의미 인자 {len(sig_candidates)}종에 대해 설정된 임계 기준"
-                                        f"(<code>|r| ≥ {r_threshold:.2f}</code>, <code>p &lt; {p_threshold:.2f}</code>)을 동시에 충족한 원천 센서는 없으나, "
-                                        f"평균 상관계수 기준 최상위 원천 변수는 <strong>{top_common['label']}</strong>(평균 <code>|r| = {top_common['avg_abs_r']:.4f}</code>{top_lag_str})입니다."
+                                        f"<strong>공통 원인 원천 피처 요약 인사이트:</strong> 1단계 유의미 인자 {len(sig_candidates)}종에 매핑된 피처 중 설정된 임계 기준"
+                                        f"(<code>|r| ≥ {r_threshold:.2f}</code>, <code>p &lt; {p_threshold:.2f}</code>)을 충족한 피처는 없으나, "
+                                        f"평균 상관계수 기준 최상위 매핑 피처는 <strong>{top_common['label']}</strong>(평균 <code>|r| = {top_common['avg_abs_r']:.4f}</code>{top_lag_str})입니다."
                                     )
                                 st.markdown(
                                     f"<div style='background:#f8fafc;border:1px solid #bfdbfe;border-radius:12px;padding:0.75rem 1rem;font-size:0.84rem;color:#1e293b;line-height:1.55;'>{common_insight_html}</div>",
@@ -3399,8 +3473,8 @@ with tab6:
                                     )
                                     top_common_item = common_micro_summary[0] if common_micro_summary else None
                                     common_trace_part = (
-                                        f"공통 핵심 원천 센서: <strong>{top_common_item['label']}</strong>"
-                                        f"(영향 <code>{top_common_item['affected_count']}/{top_common_item['total_sig']}</code>, 평균 <code>|r| = {top_common_item['avg_abs_r']:.4f}</code>)"
+                                        f"공통 핵심 원천 피처: <strong>{top_common_item['label']}</strong>"
+                                        f"(유의 <code>{top_common_item['affected_count']}/{top_common_item['mapped_count']}</code>, 평균 <code>|r| = {top_common_item['avg_abs_r']:.4f}</code>)"
                                         + (
                                             f" · 최상위 인자 기준 최대 상관 변수: <strong>{top_micro_name}</strong>(<code>r = {top_micro_r:.4f}</code>)"
                                             if top_micro_name and top_micro_name != top_common_item["label"]
